@@ -1,0 +1,38 @@
+# ===== Tela 运行时与上游发行包（不进源码仓库）=====
+/bin/
+/lib/
+/assets/
+/presets/
+/include/
+/*.zip
+/_backup/
+
+# ===== 生成数据 / 项目素材 / 输出成片 =====
+/output/
+/Data/
+
+# ===== 前端依赖与构建缓存 =====
+/web/ui/node_modules/
+/web/ui/.vite/
+/web/ui/dist/
+node_modules/
+
+# ===== Python 缓存 =====
+__pycache__/
+*.py[cod]
+*.pyo
+
+# ===== 本地配置 / 日志 / 系统文件 =====
+.env
+.env.*
+*.local
+*.log
+.DS_Store
+Thumbs.db
+
+# ===== 模型权重与大型媒体（防止误提交）=====
+*.safetensors
+*.gguf
+*.ckpt
+*.pt
+*.pth
