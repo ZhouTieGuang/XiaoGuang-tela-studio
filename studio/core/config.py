@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import threading
 import time
 
 from . import paths as _paths
@@ -21,6 +22,33 @@ CONFIG_PATH = os.path.join(CONFIG_DIR, "studio.json")
 UI_STATE_PATH = os.path.join(CONFIG_DIR, "ui-state.json")
 
 _LAYOUT_LISTENERS = []
+_CONFIG_WRITE_LOCK = threading.RLock()
+
+
+def _write_json_atomic_locked(path: str, data) -> None:
+    """配置/界面状态/服务状态原子写：进程内互斥 + 独立临时文件（不再共用固定 .tmp）+ 占用短重试。"""
+    tmp = "%s.%d.%d.%s.tmp" % (path, os.getpid(), threading.get_ident(), os.urandom(4).hex())
+    with _CONFIG_WRITE_LOCK:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, ensure_ascii=False, indent=2)
+            last = None
+            for attempt in range(8):
+                try:
+                    os.replace(tmp, path)
+                    return
+                except OSError as exc:
+                    last = exc
+                    time.sleep(0.05 * (attempt + 1))
+            if last is not None:
+                raise last
+        finally:
+            try:
+                if os.path.isfile(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
 
 
 def register_layout_listener(fn) -> None:
@@ -205,10 +233,8 @@ def save_config(cfg: dict) -> None:
     # tela_exe 是派生字段，不落盘；其余照常保存
     data = dict(cfg)
     data.pop("tela_exe", None)
-    tmp = CONFIG_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=2)
-    os.replace(tmp, CONFIG_PATH)
+    with _CONFIG_WRITE_LOCK:
+        _write_json_atomic_locked(CONFIG_PATH, data)
 
 
 def active_serve_params(cfg: dict):
@@ -250,10 +276,7 @@ def _read_serve_state() -> dict:
 def _write_serve_state(data: dict) -> None:
     try:
         os.makedirs(RT.state_dir, exist_ok=True)
-        tmp = RT.serve_state_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, RT.serve_state_path)
+        _write_json_atomic_locked(RT.serve_state_path, data)
     except OSError:
         pass
 
@@ -290,8 +313,5 @@ def save_ui_state(patch: dict) -> dict:
     if isinstance(patch, dict):
         _deep_merge(state, patch)
     state["updated_at"] = int(time.time())
-    tmp = UI_STATE_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(state, fh, ensure_ascii=False, indent=2)
-    os.replace(tmp, UI_STATE_PATH)
+    _write_json_atomic_locked(UI_STATE_PATH, state)
     return state

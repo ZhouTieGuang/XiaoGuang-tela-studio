@@ -6,6 +6,7 @@ import {
   api, assetPrefill, shotPrefill, assetBind, shotBind,
   getStory, saveStory,
   getBatch as fetchBatch, startBatch as apiStartBatch, cancelBatch as apiCancelBatch,
+  submitVideoJob,
 } from '@/api'
 import { fmtDur, fmtBytes, LS } from '@/util'
 import { toast } from '@/toast'
@@ -542,13 +543,17 @@ export const useWorkbenchStore = defineStore('workbench', () => {
           throw new Error('读取首帧承接图片失败：' + (e?.message || e))
         }
       }
-      const job: any = await api('/v1/videos', { method: 'POST', json: payload })
+      const owner = ctx ? { type: 'shot', shot: ctx.shot, project: ctx.project || needPid() } : undefined
+      if (owner) payload.owner = owner
+      // 统一 Job：提交给 Studio 调度器（video.generate），任务 id 由服务端生成，进度走 video-jobs SSE 投影
+      const resp: any = await submitVideoJob(payload)
+      const job: any = resp.job || {}
+      if (!job.id) throw new Error('服务端没有返回任务号')
       const entry: Job = {
-        id: job.id, createdAt: job.created_at || Math.floor(Date.now() / 1000),
-        prompt: promptToSend, model: job.model, size: job.size, frames: job.frames,
-        seed: form.seed, status: job.status || 'queued', progress: 0, error: null, poster: '',
-        owner: ctx ? { type: 'shot', shot: ctx.shot, project: ctx.project || needPid() } : undefined,
-        bound: false, first_frame: !!payload.first_frame,
+        ...job,
+        seed: job.seed ?? form.seed,
+        owner: job.owner || owner,
+        first_frame: job.first_frame ?? !!payload.first_frame,
       }
       video.registerJob(entry)
       toast(ctx ? `已同步回 ${ctx.shot} 并提交 ${job.id}` : '已提交 ' + job.id, 'ok')
@@ -602,12 +607,15 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       if (sd !== null) payload.seed = sd
       const extra = (opts.extra || '').split('\n').map(s => s.trim()).filter(Boolean)
       if (extra.length) payload.options = extra
-      const job: any = await api('/v1/videos', { method: 'POST', json: payload })
+      if (opts.owner) payload.owner = opts.owner
+      const resp: any = await submitVideoJob(payload)
+      const job: any = resp.job || {}
+      if (!job.id) throw new Error('服务端没有返回任务号')
       const entry: Job = {
-        id: job.id, createdAt: job.created_at || Math.floor(Date.now() / 1000),
-        prompt, model: job.model, size: job.size, frames: job.frames,
-        seed: sd === null ? -1 : sd, status: job.status || 'queued', progress: 0, error: null, poster: '',
-        owner: opts.owner, bound: false, first_frame: !!payload.first_frame,
+        ...job,
+        seed: job.seed ?? (sd === null ? -1 : sd),
+        owner: job.owner || opts.owner,
+        first_frame: job.first_frame ?? !!payload.first_frame,
       }
       video.registerJob(entry)
       return entry

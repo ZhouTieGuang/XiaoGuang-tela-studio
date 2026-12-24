@@ -50,6 +50,8 @@ def test_image_submit_job_payload_and_api_have_no_secrets(api_env, client, monke
     cfg["llm"] = {"provider": "mock", "model": "mock", "api_key": "llm-key-should-not-leak"}
     cfg["api_key"] = "upstream-key-should-not-leak"
     cfg["lan_token"] = "secret-token-should-not-leak"
+    # 统一 Job 后 Tela 通道提交前会做模型准入检查；本用例只验证密钥不落库，走 ComfyUI 通道避免依赖 Tela
+    cfg["image_provider"] = "comfyui"
 
     r = client.post("/api/v1/image-jobs", json={"prompt": "山间小屋", "owner": {"type": "gen"}})
     assert r.status_code in (200, 202), r.text

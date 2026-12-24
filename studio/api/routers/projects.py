@@ -11,16 +11,11 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from .. import context
 from ..errors import ApiError
+from ..deps import (read_json_object as _read_json_object, require_project as _require_project,
+                    sse_events_response as _sse_events_response)
+from ..schemas import ValidationEnvelope
 
 router = APIRouter(tags=["projects"])
-
-
-def _require_project(pid: str):
-    from ...services import story as story_service
-    pid = str(pid or "").strip()
-    if not story_service._valid_project_id(pid) or story_service._read_project_raw(pid) is None:
-        raise ApiError(404, "project_not_found", "项目不存在：%s" % pid)
-    return pid
 
 
 @router.get("/projects")
@@ -94,6 +89,22 @@ def get_story(pid: str):
     return {"revision": proj.get("revision"), "updated_at": proj.get("updated_at"), "project": proj}
 
 
+@router.get("/projects/{pid}/validate", response_model=ValidationEnvelope)
+def validate_project_api(pid: str):
+    """项目 JSON 结构校验（只做结构 + 引用存在性，不限制 LLM 内容写法）。"""
+    from ...domain.project_validate import validate_project
+    from ...services.archive import archive_list
+    from ...services.story import load_story_project, normalize_story_project
+    _require_project(pid)
+    proj = normalize_story_project(load_story_project(pid))
+    media_ids = None
+    try:
+        media_ids = [str(x.get("id")) for x in archive_list(context.cfg()) if isinstance(x, dict) and x.get("id")]
+    except Exception:
+        media_ids = None
+    return {"revision": proj.get("revision"), "validation": validate_project(proj, media_ids=media_ids)}
+
+
 @router.patch("/projects/{pid}/story")
 @router.put("/projects/{pid}/story")
 def patch_story(pid: str, request: Request, body: dict = Body(...)):
@@ -162,25 +173,6 @@ def export_story(pid: str, type: str = Query("storyboard"), scene: str = Query("
     headers = {"Content-Disposition": "attachment; filename*=UTF-8''%s" % quote(fname),
                "Cache-Control": "no-store"}
     return Response(content=md.encode("utf-8"), media_type="text/markdown; charset=utf-8", headers=headers)
-
-
-async def _read_json_object(request: Request) -> dict:
-    body = await request.body()
-    try:
-        payload = json.loads(body.decode("utf-8", "replace") or "{}") if body else {}
-    except ValueError:
-        payload = {}
-    return payload if isinstance(payload, dict) else {}
-
-
-def _sse_events_response(events):
-    """把服务层事件字典包装成 SSE 文本流（data: {...}\\n\\n ... data: [DONE]）。"""
-    def gen():
-        for ev in events:
-            yield "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
-        yield "data: [DONE]\n\n"
-    return StreamingResponse(gen(), media_type="text/event-stream; charset=utf-8",
-                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 @router.post("/projects/{pid}/outline:stream")
@@ -292,8 +284,9 @@ def bind_asset(pid: str, code: str, body: dict = Body(...)):
         raise ApiError(400, "bad_request", "code 和 iid 必填")
     ok, payload = bind_asset_image(context.cfg(), code, iid, bool(data.get("make_picked")), pid=pid)
     if not ok:
-        status = 409 if "冲突" in str(payload.get("error") or "") else 404
-        raise ApiError(status, "asset_bind_failed", str(payload.get("error") or "绑定失败"), payload)
+        code_ = str((payload or {}).get("code") or "asset_bind_failed")
+        status = 409 if code_ == "save_conflict" else (400 if code_ == "bad_request" else 404)
+        raise ApiError(status, code_, str(payload.get("error") or "绑定失败"), payload)
     payload.pop("ok", None)
     return payload
 
@@ -310,8 +303,9 @@ def bind_shot(pid: str, sid: str, body: dict = Body(...)):
     ok, payload = bind_shot_media(context.cfg(), shot, vid, bool(data.get("make_picked")), pid=pid,
                                   manual=bool(data.get("manual")))
     if not ok:
-        status = 409 if "冲突" in str(payload.get("error") or "") else 404
-        raise ApiError(status, "shot_bind_failed", str(payload.get("error") or "绑定失败"), payload)
+        code_ = str((payload or {}).get("code") or "shot_bind_failed")
+        status = 409 if code_ == "save_conflict" else (400 if code_ == "bad_request" else 404)
+        raise ApiError(status, code_, str(payload.get("error") or "绑定失败"), payload)
     payload.pop("ok", None)
     return payload
 

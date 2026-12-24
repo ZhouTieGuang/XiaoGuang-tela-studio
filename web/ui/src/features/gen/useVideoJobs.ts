@@ -1,6 +1,6 @@
 /* 视频任务域：本地任务列表、服务端同步、SSE 进度跟踪、归档、实时预览 */
 import { ref, reactive, computed } from 'vue'
-import { api, apiUrl, listArchive, archiveStart, archiveVideoUrl, archivePosterUrl, shotBind, syncVideoJobs, listVideoJobs, videoJobStreamUrl } from '@/api'
+import { listArchive, archiveStart, archiveVideoUrl, archivePosterUrl, shotBind, listVideoJobs, videoJobStreamUrl, videoJobPreviewUrl } from '@/api'
 import { LS, pad2, sleep } from '@/util'
 import { toast } from '@/toast'
 import { useAppStore } from '@/stores/app'
@@ -30,7 +30,6 @@ export function useVideoJobs(ctx: {
   const liveJob = computed(() => jobs.value.find(j => j.id === liveId.value) || null)
   const blobCache = new Map<string, string>()
   const streams: Record<string, EventSource> = {}
-  let jobsPushTimer: number | null = null
   // 只有本次页面会话里真正跟踪过的视频任务才弹「自动设为成片」提示；刷新/启动时补绑历史任务保持静默
   const liveSessionJobs = new Set<string>()
 
@@ -57,7 +56,7 @@ export function useVideoJobs(ctx: {
     previewFetching.add(id)
     previewFetchedAt[id] = now
     try {
-      const r = await fetch('/v1/videos/' + encodeURIComponent(id) + '/preview?t=' + now, { cache: 'no-store' })
+      const r = await fetch(videoJobPreviewUrl(id, now), { cache: 'no-store' })
       if (!r.ok) return
       const ct = (r.headers.get('content-type') || '').toLowerCase()
       if (ct && !ct.startsWith('image/')) return
@@ -75,42 +74,11 @@ export function useVideoJobs(ctx: {
     }
   }
 
-  // 服务端已经存在的任务 id：浏览器只登记自己新建的任务，不再把本地整表 PUT 回服务端覆盖 owner/bound/progress
-  const syncedJobIds = new Set<string>()
-  let jobsPushInFlight = false
-
-  function pushJobs(immediate = false) {
-    const send = () => {
-      if (jobsPushInFlight) return
-      const pending = jobs.value.filter(j => j && j.id && !syncedJobIds.has(j.id)).slice(0, 80)
-      if (!pending.length) return
-      const list = pending.map(j => {
-        const o: any = { ...j }
-        if (o.archived || (typeof o.poster === 'string' && o.poster.length > 200000)) delete o.poster
-        return o
-      })
-      jobsPushInFlight = true
-      syncVideoJobs({ jobs: list })
-        .then(() => pending.forEach(j => syncedJobIds.add(j.id)))
-        .catch(() => {})
-        .finally(() => {
-          jobsPushInFlight = false
-          if (jobs.value.some(j => j && j.id && !syncedJobIds.has(j.id))) schedulePushJobs(500)
-        })
-    }
-    if (immediate) { if (jobsPushTimer) clearTimeout(jobsPushTimer); send() }
-    else schedulePushJobs(500)
-  }
-  function schedulePushJobs(ms: number) {
-    if (jobsPushTimer) clearTimeout(jobsPushTimer)
-    jobsPushTimer = window.setTimeout(() => { jobsPushTimer = null; pushJobs(true) }, ms)
-  }
-
+  // 任务唯一记录在服务端调度器（job 表 + SSE job.updated）；前端本地列表只做展示缓存，不再整表 PUT 回服务端
   function persistJobs() {
     const list = jobs.value.slice(0, 300).map((j, i) => ({ ...j, poster: i < 80 ? (j.poster || '') : '' }))
     jobs.value = list
     LS.set('jobs', list)
-    pushJobs(false)
   }
 
   async function loadServerJobs() {
@@ -120,7 +88,7 @@ export function useVideoJobs(ctx: {
       remote = Array.isArray(d.jobs) ? d.jobs : []
     } catch {}
     const map = new Map<string, Job>()
-    remote.forEach(j => { if (j && j.id) { map.set(j.id, j); syncedJobIds.add(j.id) } })
+    remote.forEach(j => { if (j && j.id) map.set(j.id, j) })
     for (const j of jobs.value) {
       if (!j || !j.id) continue
       const old = map.get(j.id)
@@ -381,6 +349,8 @@ export function useVideoJobs(ctx: {
         j.elapsed = Math.max(0, Math.round(Date.now() / 1000 - (j.createdAt || Date.now() / 1000)))
       }
       j.tela = d.tela || j.tela
+      if (d.archived) j.archived = true
+      if (d.bound) j.bound = true
       if (!activeStatus(d.status)) {
         stop()
         clearLivePreview(id)
@@ -388,7 +358,8 @@ export function useVideoJobs(ctx: {
         app.refreshServer().catch(() => {})
         if (d.status === 'completed') {
           toast('生成完成 · ' + id.slice(-8), 'ok')
-          archiveJob(j)
+          // 成片归档/自动回填已由服务端 video.generate worker 在任务结束前完成，这里只刷新归档列表与封面
+          refreshArchive().catch(() => {})
           ensurePoster(j).catch(() => {})
         } else if (d.status === 'failed') {
           if (liveId.value === id) liveId.value = ''

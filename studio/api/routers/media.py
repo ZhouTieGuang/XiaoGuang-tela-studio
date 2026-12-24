@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 
 from .. import context
 from ..errors import ApiError
-from .projects import _require_project
+from ..deps import require_project as _require_project
 
 router = APIRouter(tags=["media"])
 

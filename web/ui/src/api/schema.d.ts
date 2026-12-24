@@ -393,6 +393,26 @@ export interface paths {
         patch: operations["patch_story_api_v1_projects__pid__story_patch"];
         trace?: never;
     };
+    "/api/v1/projects/{pid}/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Validate Project Api
+         * @description 项目 JSON 结构校验（只做结构 + 引用存在性，不限制 LLM 内容写法）。
+         */
+        get: operations["validate_project_api_api_v1_projects__pid__validate_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{pid}/story/export": {
         parameters: {
             query?: never;
@@ -555,8 +575,28 @@ export interface paths {
         };
         /** Get Video Jobs */
         get: operations["get_video_jobs_api_v1_video_jobs_get"];
-        /** Put Video Jobs */
-        put: operations["put_video_jobs_api_v1_video_jobs_put"];
+        put?: never;
+        /** Create Video Job */
+        post: operations["create_video_job_api_v1_video_jobs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/video-jobs/{jid}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Video Job Preview
+         * @description 实时预览帧：前端只认统一任务 id，由服务端映射到 Tela 上游任务 id 再取图。
+         */
+        get: operations["get_video_job_preview_api_v1_video_jobs__jid__preview_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -573,7 +613,10 @@ export interface paths {
         };
         /**
          * Stream Video Job
-         * @description 服务端跟踪 Tela 视频任务并转成 SSE（前端仅 1 条长连接，不再逐个轮询 /v1/videos）。
+         * @description 视频任务进度 SSE。
+         *
+         *     统一 Job 时代：从调度任务（video.generate）投影成 video.updated 事件（不再轮询 Tela）；
+         *     只有历史遗留的旧任务 id（不在调度器里）才回落到旧的 Tela 直查路径。
          */
         get: operations["stream_video_job_api_v1_video_jobs__jid__stream_get"];
         put?: never;
@@ -1034,6 +1077,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{pid}/compose/srt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Compose Srt */
+        get: operations["compose_srt_api_v1_projects__pid__compose_srt_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{pid}/compose/poster": {
         parameters: {
             query?: never;
@@ -1055,10 +1115,92 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** BatchEnvelope */
+        BatchEnvelope: {
+            /** Batch */
+            batch?: {
+                [key: string]: unknown;
+            } | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** BatchStartResponse */
+        BatchStartResponse: {
+            /** Batch */
+            batch?: {
+                [key: string]: unknown;
+            } | null;
+            /** Job Id */
+            job_id?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** ImageJobListResponse */
+        ImageJobListResponse: {
+            /** Jobs */
+            jobs: {
+                [key: string]: unknown;
+            }[];
+        } & {
+            [key: string]: unknown;
+        };
+        /** ImageJobSubmitResponse */
+        ImageJobSubmitResponse: {
+            /** Job Id */
+            job_id?: string | null;
+            /** Job */
+            job: {
+                [key: string]: unknown;
+            };
+            /** Provider */
+            provider?: string | null;
+            /**
+             * Reused
+             * @default false
+             */
+            reused: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** JobEnvelope */
+        JobEnvelope: {
+            /** Job */
+            job: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /** JobListResponse */
+        JobListResponse: {
+            /** Jobs */
+            jobs: {
+                [key: string]: unknown;
+            }[];
+            /** Total */
+            total: number;
+            /** Stats */
+            stats: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /** ValidationEnvelope */
+        ValidationEnvelope: {
+            /** Revision */
+            revision?: unknown;
+            /** Validation */
+            validation: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
         };
         /** ValidationError */
         ValidationError: {
@@ -1072,6 +1214,28 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** VideoJobListResponse */
+        VideoJobListResponse: {
+            /** Jobs */
+            jobs: {
+                [key: string]: unknown;
+            }[];
+            /** Updated At */
+            updated_at: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** VideoJobSubmitResponse */
+        VideoJobSubmitResponse: {
+            /** Job Id */
+            job_id: string;
+            /** Job */
+            job: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
         };
     };
     responses: never;
@@ -2044,6 +2208,37 @@ export interface operations {
             };
         };
     };
+    validate_project_api_api_v1_projects__pid__validate_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     export_story_api_v1_projects__pid__story_export_get: {
         parameters: {
             query?: {
@@ -2366,25 +2561,56 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["VideoJobListResponse"];
                 };
             };
         };
     };
-    put_video_jobs_api_v1_video_jobs_put: {
+    create_video_job_api_v1_video_jobs_post: {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": {
                     [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoJobSubmitResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
+    };
+    get_video_job_preview_api_v1_video_jobs__jid__preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -2454,7 +2680,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ImageJobListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -2489,7 +2715,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ImageJobSubmitResponse"];
                 };
             };
             /** @description Validation Error */
@@ -2520,7 +2746,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["JobEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -2554,7 +2780,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["JobListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -2585,7 +2811,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["JobEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -2616,7 +2842,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["JobEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -2677,7 +2903,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["BatchEnvelope"];
                 };
             };
         };
@@ -2705,7 +2931,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["BatchStartResponse"];
                 };
             };
             /** @description Validation Error */
@@ -2734,7 +2960,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["BatchEnvelope"];
                 };
             };
         };
@@ -2756,7 +2982,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["BatchEnvelope"];
                 };
             };
             /** @description Validation Error */
@@ -3450,6 +3676,39 @@ export interface operations {
         };
     };
     compose_video_api_v1_projects__pid__compose_video_get: {
+        parameters: {
+            query?: {
+                scope?: string;
+            };
+            header?: never;
+            path: {
+                pid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    compose_srt_api_v1_projects__pid__compose_srt_get: {
         parameters: {
             query?: {
                 scope?: string;

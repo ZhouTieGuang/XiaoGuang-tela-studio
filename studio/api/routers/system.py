@@ -141,6 +141,7 @@ def runtime_stop():
 @router.post("/runtime/restart")
 def runtime_restart(body: dict | None = Body(default=None)):
     from ...core.config import mode_for_checkpoint, save_config
+    from ...runtime.gpu import GPU_ARBITER, GpuBusy
     from ...services.tela_process import STATE, start_serve, stop_serve
     from ...services.update import _TELA_VERSION_CACHE
 
@@ -159,14 +160,24 @@ def runtime_restart(body: dict | None = Body(default=None)):
         cfg.setdefault("models", {}).setdefault(cfg.get("active_mode") or "video",
                                                   {"checkpoint": "", "extra_args": ""})["extra_args"] = data["extra_args"].strip()
     save_config(cfg)
-    _TELA_VERSION_CACHE.update(key="", version="")
-    stop_serve(cfg, url)
-    time.sleep(1.0)
-    result = start_serve(cfg, url)
-    result["phase"] = STATE["phase"]
-    if not result.get("ok"):
-        raise ApiError(409, "tela_restart_failed", str(result.get("error") or "重启 tela 失败"), result)
-    return result
+    # 唯一准入：重启 tela 会换掉 GPU 上的模型，必须独占 GPU 租约；有任务在跑就直接拒绝
+    try:
+        lease_cm = GPU_ARBITER.try_lease("gpu:restart", holder="runtime-restart")
+        lease_cm.__enter__()
+    except GpuBusy as exc:
+        raise ApiError(409, "gpu_busy", "GPU 正被任务占用（%s），等当前任务结束再重启" % (exc.kind or exc.holder),
+                       {"busy": True, "gpu": exc.to_dict()})
+    try:
+        _TELA_VERSION_CACHE.update(key="", version="")
+        stop_serve(cfg, url)
+        time.sleep(1.0)
+        result = start_serve(cfg, url)
+        result["phase"] = STATE["phase"]
+        if not result.get("ok"):
+            raise ApiError(409, "tela_restart_failed", str(result.get("error") or "重启 tela 失败"), result)
+        return result
+    finally:
+        lease_cm.__exit__(None, None, None)
 
 
 @router.post("/runtime/open-dir")
@@ -221,8 +232,9 @@ def runtime_update_start():
 
 @router.post("/runtime/switch-model")
 def runtime_switch_model(body: dict = Body(...)):
-    from ...core.config import save_config, sync_active_fields
-    from ...services.models import image_stack_status, list_checkpoints, preferred_checkpoint, mode_for_checkpoint
+    from ...core.config import mode_for_checkpoint, save_config, sync_active_fields
+    from ...runtime.gpu import GPU_ARBITER, GpuBusy
+    from ...services.models import image_stack_status, list_checkpoints, preferred_checkpoint
     from ...services.tela_process import STATE, start_serve, stop_serve, tela_health
     from ...services.update import _TELA_VERSION_CACHE
     from ...core.constants import IMAGE_MODEL_ARGS_DEFAULT
@@ -232,46 +244,57 @@ def runtime_switch_model(body: dict = Body(...)):
     mode = (body or {}).get("mode")
     if mode not in ("image", "video"):
         raise ApiError(400, "bad_mode", "mode 必须是 video 或 image")
-    h = tela_health(url)
-    if h and (int(h.get("jobs_in_progress") or 0) > 0 or int(h.get("jobs_queued") or 0) > 0):
-        raise ApiError(409, "busy", "当前有任务在跑（队列 %s / 进行中 %s），等它结束再切换模型"
-                       % (h.get("jobs_queued", 0), h.get("jobs_in_progress", 0)),
-                       {"busy": True})
-    if mode == "image":
-        st = image_stack_status(cfg)
-        if not st["ready"]:
-            miss = "、".join(x["subdir"] + "\\" + x["want"] for x in st["missing"])
-            raise ApiError(409, "model_missing", "图片模型 Ideogram 4.6 还没下载完整，缺少：" + miss,
-                           {"need_download": True, "image": st})
-        ckpt = st["checkpoint"]
-        cfg.setdefault("models", {}).setdefault("image", {"checkpoint": ckpt, "extra_args": IMAGE_MODEL_ARGS_DEFAULT})
-        cfg["models"]["image"]["checkpoint"] = ckpt
-    else:
-        ckpt = (((cfg.get("models") or {}).get("video") or {}).get("checkpoint") or "").strip()
-        if not ckpt:
-            cands = [x["name"] for x in list_checkpoints(cfg) if mode_for_checkpoint(x["name"]) == "video"]
-            ckpt = preferred_checkpoint([{"name": n} for n in cands]) if cands else ""
-            if ckpt:
-                cfg.setdefault("models", {}).setdefault("video", {"checkpoint": "", "extra_args": ""})["checkpoint"] = ckpt
-        if ckpt:
-            avail = [x["name"] for x in list_checkpoints(cfg)]
-            if ckpt not in avail:
-                raise ApiError(409, "model_missing", "找不到视频模型文件：%s（可能没下完整或被移动）" % ckpt)
+    # 唯一准入：切换模型 = 卸载旧模型 + 加载新模型，必须独占 GPU 租约；
+    # 有生图/视频任务持有租约或排队时直接 409，不再只看 Tela /health
+    try:
+        lease_cm = GPU_ARBITER.try_lease("gpu:switch", holder="switch-model:%s" % mode)
+        lease_cm.__enter__()
+    except GpuBusy as exc:
+        raise ApiError(409, "gpu_busy", "当前有任务正在使用 GPU（%s），等它结束再切换模型" % (exc.kind or exc.holder),
+                       {"busy": True, "gpu": exc.to_dict()})
+    try:
+        h = tela_health(url)
+        if h and (int(h.get("jobs_in_progress") or 0) > 0 or int(h.get("jobs_queued") or 0) > 0):
+            raise ApiError(409, "busy", "当前有任务在跑（队列 %s / 进行中 %s），等它结束再切换模型"
+                           % (h.get("jobs_queued", 0), h.get("jobs_in_progress", 0)),
+                           {"busy": True})
+        if mode == "image":
+            st = image_stack_status(cfg)
+            if not st["ready"]:
+                miss = "、".join(x["subdir"] + "\\" + x["want"] for x in st["missing"])
+                raise ApiError(409, "model_missing", "图片模型 Ideogram 4.6 还没下载完整，缺少：" + miss,
+                               {"need_download": True, "image": st})
+            ckpt = st["checkpoint"]
+            cfg.setdefault("models", {}).setdefault("image", {"checkpoint": ckpt, "extra_args": IMAGE_MODEL_ARGS_DEFAULT})
+            cfg["models"]["image"]["checkpoint"] = ckpt
         else:
-            raise ApiError(409, "model_not_configured", "还没配置视频模型 checkpoint，请先到「设置 → 服务 → 视频模型」里选择")
-    cfg["active_mode"] = mode
-    sync_active_fields(cfg)
-    save_config(cfg)
-    stop_res = stop_serve(cfg, url)
-    if not stop_res.get("ok"):
-        raise ApiError(500, "unload_failed", str(stop_res.get("error") or "卸载旧模型失败"), stop_res)
-    time.sleep(0.6)
-    result = start_serve(cfg, url)
-    result.update({"mode": mode, "checkpoint": ckpt, "phase": STATE["phase"],
-                   "unloaded": stop_res.get("note", "")})
-    if not result.get("ok"):
-        raise ApiError(409, "switch_failed", str(result.get("error") or "切换模型失败"), result)
-    return result
+            ckpt = (((cfg.get("models") or {}).get("video") or {}).get("checkpoint") or "").strip()
+            if not ckpt:
+                cands = [x["name"] for x in list_checkpoints(cfg) if mode_for_checkpoint(x["name"]) == "video"]
+                ckpt = preferred_checkpoint([{"name": n} for n in cands]) if cands else ""
+                if ckpt:
+                    cfg.setdefault("models", {}).setdefault("video", {"checkpoint": "", "extra_args": ""})["checkpoint"] = ckpt
+            if ckpt:
+                avail = [x["name"] for x in list_checkpoints(cfg)]
+                if ckpt not in avail:
+                    raise ApiError(409, "model_missing", "找不到视频模型文件：%s（可能没下完整或被移动）" % ckpt)
+            else:
+                raise ApiError(409, "model_not_configured", "还没配置视频模型 checkpoint，请先到「设置 → 服务 → 视频模型」里选择")
+        cfg["active_mode"] = mode
+        sync_active_fields(cfg)
+        save_config(cfg)
+        stop_res = stop_serve(cfg, url)
+        if not stop_res.get("ok"):
+            raise ApiError(500, "unload_failed", str(stop_res.get("error") or "卸载旧模型失败"), stop_res)
+        time.sleep(0.6)
+        result = start_serve(cfg, url)
+        result.update({"mode": mode, "checkpoint": ckpt, "phase": STATE["phase"],
+                       "unloaded": stop_res.get("note", "")})
+        if not result.get("ok"):
+            raise ApiError(409, "switch_failed", str(result.get("error") or "切换模型失败"), result)
+        return result
+    finally:
+        lease_cm.__exit__(None, None, None)
 
 
 @router.get("/settings")
@@ -441,7 +464,7 @@ def patch_llm(body: dict = Body(...)):
 async def llm_chat(request: Request):
     """LLM 对话流式接口（SSE）。"""
     from ...services import generation
-    from .projects import _sse_events_response
+    from ..deps import sse_events_response as _sse_events_response
     raw = await request.body()
     try:
         data = json.loads(raw.decode("utf-8", "replace") or "{}") if raw else {}

@@ -63,6 +63,26 @@ class Subscription:
         # 与回放重复的事件：继续等（不递归，循环取）
         return self.next_event(0 if not self._q.empty() else timeout)
 
+    def next_event_nowait(self):
+        """非阻塞取一条事件：无事件返回 None（给 async SSE 生成器轮询用，不占线程池线程）。"""
+        while True:
+            while self._replay:
+                ev = self._replay.popleft()
+                got = self._accept(ev)
+                if got is not None:
+                    return got
+            if self._closed:
+                return CLOSED
+            try:
+                ev = self._q.get_nowait()
+            except queue.Empty:
+                return None
+            if ev is CLOSED:
+                return CLOSED
+            got = self._accept(ev)
+            if got is not None:
+                return got
+
     def close(self) -> None:
         self._closed = True
         self._hub._unsubscribe(self)

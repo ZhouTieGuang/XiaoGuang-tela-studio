@@ -14,16 +14,14 @@ import time
 
 from ..adapters.repos import state_repo as _state_repo
 from ..core.config import load_config
-from ..core.runtime import RT, _upstream_headers, valid_job_id
+from ..core.runtime import RT
 from ..domain.media import project_video_size
 from ..runtime.events import HUB as _EVENT_HUB
 from ..runtime.scheduler import SCHEDULER as _SCHEDULER, JobCancelled as _JobCancelled
-from .archive import (_archive_paths, archive_dir, archive_fetch, archive_poster_gen,
-                      archive_poster_path, archive_save_meta, bind_shot_media)
-from .image_gen import (GEN_JOBS_CACHE, GEN_JOBS_LOCK, _gen_job_public, _gen_jobs_load,
-                        _tela_http_json, comfy_ping, gen_image_submit, gen_jobs_public)
+from . import video_gen
+from .archive import bind_shot_media
+from .image_gen import comfy_ping, gen_image_submit, gen_jobs_public, image_job_by_legacy
 from .image_store import image_paths
-from .jobs_store import jobs_patch_locked, jobs_upsert
 from .prefill import shot_prefill_payload
 from .story import (active_project_id, _project_path, _valid_project_id, load_story_project,
                     normalize_story_project)
@@ -180,33 +178,6 @@ def _batch_running() -> bool:
         return bool(isinstance(d, dict) and d.get("status") == "running")
 
 
-def _gen_job_get(jid: str):
-    with GEN_JOBS_LOCK:
-        _gen_jobs_load()
-        for j in GEN_JOBS_CACHE["jobs"]:
-            if j.get("id") == jid:
-                return _gen_job_public(j)
-    return None
-
-
-def _studio_jobs_upsert(entry: dict) -> None:
-    """批量 worker 把视频任务写入服务端任务库（SQLite jobs 表，带 owner，供刷新恢复/自动回填）。"""
-    jid = entry.get("id") if isinstance(entry, dict) else ""
-    if not valid_job_id(str(jid or "")):
-        return
-    try:
-        jobs_upsert(entry)
-    except Exception:
-        pass
-
-
-def _studio_jobs_patch(jid: str, **patch) -> None:
-    try:
-        jobs_patch_locked(str(jid or ""), patch)
-    except OSError:
-        pass
-
-
 # ---------- 镜头预填（studio/services/prefill.py） ----------
 from .prefill import (_find_shot_in_project, _strip_first_frame_start_facing,
                       adapt_prompt_for_first_frame, shot_prefill_payload)
@@ -318,7 +289,7 @@ def _batch_asset_worker(pid: str, tela_url: str) -> None:
                     if time.time() - t0 > 1800:
                         _batch_patch_item(idx, status="failed", error="等待生图超时（30 分钟）")
                         break
-                    j = _gen_job_get(jid)
+                    j = image_job_by_legacy(jid)
                     st = (j or {}).get("status")
                     if st == "done":
                         res = (j or {}).get("result") or {}
@@ -423,151 +394,71 @@ def _batch_shot_worker(pid: str, tela_url: str) -> None:
                 frames = int(pre.get("frames") or 107)
                 req_size = str(pre.get("size") or project_video_size(proj))
                 _batch_patch_item(idx, stage="提交任务")
-                payload = {"prompt": prompt, "refs": refs_payload, "frames": frames,
-                           "preview": True, "size": req_size}
+                body = {"prompt": prompt, "refs": refs_payload, "frames": frames, "preview": True,
+                        "size": req_size, "owner": {"type": "shot", "shot": sid, "project": pid}}
                 if first_frame_data:
-                    payload["first_frame"] = first_frame_data
-                try:
-                    st, raw = _tela_http_json(tela_url, "POST", "/v1/videos", payload,
-                                              _upstream_headers(cfg_now), timeout=90)
-                except Exception as exc:
-                    _batch_patch_item(idx, status="failed", error="提交视频任务失败：%s" % exc)
-                    continue
-                try:
-                    d = json.loads(raw.decode("utf-8", "replace") or "{}")
-                except Exception:
-                    d = {}
-                # tela serve 提交视频任务返回 HTTP 202 Accepted（带 job id），不是 200，按任意 2xx 处理
-                if not (200 <= int(st) < 300) or not d.get("id"):
-                    emsg = ""
-                    if isinstance(d.get("error"), dict):
-                        emsg = str(d["error"].get("message") or d["error"])
-                    elif d.get("error"):
-                        emsg = str(d.get("error"))
+                    body["first_frame"] = first_frame_data
+                status, vb = video_gen.submit_video_job(cfg_now, tela_url, body)
+                if status != 200 or not vb.get("ok"):
                     _batch_patch_item(idx, status="failed",
-                                      error="提交视频任务失败 HTTP %s：%s" % (st, emsg or raw[:200].decode("utf-8", "replace")))
+                                      error="提交视频任务失败：%s" % (vb.get("error") or ("HTTP %s" % status)))
                     continue
-                jid = str(d.get("id"))
-                owner = {"type": "shot", "shot": sid, "project": pid}
-                entry = {"id": jid, "createdAt": d.get("created_at") or int(time.time()), "prompt": prompt,
-                         "model": d.get("model") or "", "size": d.get("size") or req_size,
-                         "frames": d.get("frames") or frames, "seed": d.get("seed", -1),
-                         "status": d.get("status") or "queued", "progress": 0, "error": None,
-                         "poster": "", "archived": False, "owner": owner, "bound": False,
-                         "first_frame": bool(first_frame_data)}
-                _studio_jobs_upsert(entry)
-                _batch_patch_item(idx, job=jid, stage="视频生成中")
+                vjid = str(vb.get("job_id") or "")
+                if not vjid:
+                    _batch_patch_item(idx, status="failed", error="视频任务提交后没有返回任务号")
+                    continue
+                _batch_patch_item(idx, job=vjid, stage="视频生成中")
                 t0 = time.time()
-                fail_streak = 0
-                terminal = ""
-                last_status = entry["status"]
-                last_job_prog = -1
-                final_elapsed = None
+                final_job = None
                 while True:
+                    if _BATCH_CANCEL.is_set():
+                        _SCHEDULER.cancel(vjid)
+                        break
                     if time.time() - t0 > 7200:
+                        _SCHEDULER.cancel(vjid)
                         _batch_patch_item(idx, status="failed", error="等待视频生成超时（120 分钟）")
-                        _studio_jobs_patch(jid, status="failed", error="等待视频生成超时")
-                        terminal = "failed"
                         break
-                    try:
-                        st2, raw2 = _tela_http_json(tela_url, "GET", "/v1/videos/" + jid, None,
-                                                    _upstream_headers(cfg_now), timeout=15)
-                    except Exception:
-                        st2, raw2 = 0, b""
-                    if st2 != 200:
-                        fail_streak += 1
-                        if fail_streak >= 30:
-                            _batch_patch_item(idx, status="failed", error="查询视频任务失败（HTTP %s）" % st2)
-                            _studio_jobs_patch(jid, status="failed", error="查询视频任务失败（HTTP %s）" % st2)
-                            terminal = "failed"
-                            break
-                        time.sleep(1.5)
-                        continue
-                    fail_streak = 0
-                    try:
-                        dj = json.loads(raw2.decode("utf-8", "replace") or "{}")
-                    except Exception:
-                        dj = {}
-                    status = str(dj.get("status") or "")
-                    prog = dj.get("progress")
-                    try:
-                        prog = int(round(float(prog))) if prog is not None else 0
-                    except (TypeError, ValueError):
-                        prog = 0
-                    prog = max(0, min(100, prog))
-                    elapsed_now = None
-                    if dj.get("elapsed_s") is not None:
-                        try:
-                            elapsed_now = round(float(dj.get("elapsed_s")), 3)
-                        except (TypeError, ValueError):
-                            elapsed_now = None
-                    if status and (status != last_status or prog >= last_job_prog + 2 or prog >= 100):
-                        last_status = status
-                        last_job_prog = max(last_job_prog, prog)
-                        jp = {"status": status, "progress": prog}
-                        if elapsed_now is not None:
-                            jp["elapsed"] = elapsed_now
-                        _studio_jobs_patch(jid, **jp)
-                    if status == "completed":
-                        terminal = "completed"
-                        final_elapsed = elapsed_now if elapsed_now is not None else round(time.time() - t0, 3)
+                    sj = _SCHEDULER.get_job(vjid) or {}
+                    st = str(sj.get("status") or "")
+                    if st == "succeeded":
+                        final_job = sj
                         break
-                    if status in ("failed", "cancelled"):
-                        err_obj = dj.get("error")
-                        if isinstance(err_obj, dict):
-                            emsg = str(err_obj.get("message") or json.dumps(err_obj, ensure_ascii=False))
+                    if st in ("failed", "cancelled", "interrupted"):
+                        err = sj.get("error")
+                        if isinstance(err, dict):
+                            emsg = str(err.get("message") or err.get("code") or "")
                         else:
-                            emsg = str(err_obj or ("任务已取消" if status == "cancelled" else "视频生成失败"))
-                        _batch_patch_item(idx, status="failed", error=emsg)
-                        _studio_jobs_patch(jid, status=status, error=emsg)
-                        terminal = "failed"
+                            emsg = str(err or "")
+                        if st == "cancelled":
+                            emsg = emsg or "任务已取消"
+                        elif st == "interrupted":
+                            emsg = emsg or "服务重启，任务被中断"
+                        _batch_patch_item(idx, status="failed", error=emsg or "视频生成失败")
                         break
-                    _batch_patch_item(idx, progress=prog, stage="视频生成中")
-                    time.sleep(2.0)
-                if terminal != "completed":
+                    _batch_patch_item(idx, progress=max(1, int(sj.get("progress") or 0)),
+                                      stage=("排队中" if st == "queued" else (sj.get("stage") or "视频生成中")))
+                    time.sleep(1.0)
+                if final_job is None:
+                    if _BATCH_CANCEL.is_set():
+                        break
                     continue
-                # 生成完成：归档成片 -> 自动回填到该镜头
-                _batch_patch_item(idx, progress=100, stage="归档成片")
-                cfg_now = load_config()
-                elapsed = final_elapsed if final_elapsed is not None else round(time.time() - t0, 3)
-                meta = {"prompt": prompt, "frames": frames, "model": d.get("model") or "",
-                        "size": d.get("size") or req_size, "requested_size": req_size,
-                        "elapsed": elapsed, "owner": owner,
-                        "first_frame": bool(first_frame_data)}
-                try:
-                    archive_save_meta(cfg_now, jid, meta)
-                except OSError:
-                    pass
-                _studio_jobs_patch(jid, status="completed", progress=100, elapsed=elapsed)
-                ar = archive_fetch(cfg_now, jid, tela_url)
-                d_arch = archive_dir(cfg_now)
-                mp4, _meta_path, _part_path = _archive_paths(d_arch, jid)
-                jpg = archive_poster_path(d_arch, jid)
-                if ar.get("started"):
-                    deadline = time.time() + 180
-                    while time.time() < deadline and not (os.path.isfile(mp4) and os.path.getsize(mp4) > 0):
-                        time.sleep(1.0)
-                    if not (os.path.isfile(mp4) and os.path.getsize(mp4) > 0):
-                        ar = {"ok": False, "error": "等待归档超时"}
-                if not ar.get("ok"):
-                    err = "成片已生成但归档失败：%s" % (ar.get("error") or "未知错误")
-                    _batch_patch_item(idx, status="failed", error=err)
-                    _studio_jobs_patch(jid, error=err)
+                res = final_job.get("result") if isinstance(final_job.get("result"), dict) else {}
+                if not res.get("archived"):
+                    _batch_patch_item(idx, status="failed", error="成片已生成但归档失败")
                     continue
-                if not (os.path.isfile(jpg) and os.path.getsize(jpg) > 0):
-                    archive_poster_gen(cfg_now, jid)
-                okb, pb = bind_shot_media(cfg_now, sid, jid, True, pid)
-                if not okb:
+                elapsed = res.get("elapsed") or round(time.time() - t0, 2)
+                bound = bool(res.get("bound"))
+                if not bound:
+                    try:
+                        okb, pb = bind_shot_media(cfg_now, sid, vjid, True, pid)
+                    except Exception as exc:
+                        okb, pb = False, {"error": str(exc)}
+                    bound = bool(okb)
+                if not bound:
                     _batch_patch_item(idx, status="failed",
                                       error="成片已归档但回填镜头失败：%s" % ((pb or {}).get("error") or ""))
                     continue
-                try:
-                    archive_save_meta(cfg_now, jid, {"elapsed": elapsed})
-                except OSError:
-                    pass
-                _studio_jobs_patch(jid, archived=True, bound=True, status="completed", progress=100,
-                                   error=None, elapsed=elapsed)
-                _batch_patch_item(idx, status="done", progress=100, stage="完成", vid=jid, elapsed=elapsed)
+                _batch_patch_item(idx, status="done", progress=100, stage="完成", vid=vjid, elapsed=elapsed)
             except RuntimeError:
                 raise
             except Exception as exc:

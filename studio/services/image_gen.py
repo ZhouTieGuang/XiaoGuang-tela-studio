@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""生图适配器 + 后台生图任务队列。
+"""生图适配器 + 生图任务提交（统一 Job：kind=image.generate）。
 
 - ComfyUI (z-image) 直连与 Tela 本机 (Ideogram 4.6) 两种通道；
-- gen_jobs 持久化在 SQLite workspace/studio.db（jobs 表 kind='image'；服务端线程跑，刷新页面不中断，完成后自动回绑资产）。
+- 生图任务统一由 JobScheduler 持有（jobs 表 kind='image.generate'），列表/进度从调度任务投影，
+  不再维护第二份 legacy 生图记录；完成后自动回绑资产。
 """
 from __future__ import annotations
 
@@ -16,7 +17,6 @@ import threading
 import time
 from urllib.parse import urlsplit, urlencode
 
-from ..adapters.repos.job_repo import IMAGE_JOBS
 from ..core import paths as _paths
 from ..core.config import job_cfg_snapshot
 from ..runtime.events import HUB as _EVENT_HUB
@@ -27,6 +27,7 @@ from ..domain.assets.sensitive import _GORE_TEXT_RE
 from .image_store import image_paths, image_save
 from .story import active_project_id, load_story_project, normalize_story_project, find_asset_in, bind_asset_image
 from .style import sensitive_asset_proxy_kind, compose_asset_prompt
+from .tela_process import served_mode_error
 
 
 def comfy_cfg(cfg: dict) -> dict:
@@ -361,106 +362,110 @@ def tela_image_generate(cfg: dict, tela_url: str, prompt: str, size: str = "1024
             "elapsed": round(time.time() - t0, 1)}
 
 
-# ---------- 生图后台任务（持久化，页面刷新/断开都不中断） ----------
-GEN_JOBS_LOCK = threading.Lock()
-GEN_JOBS_CACHE = {"loaded": False, "jobs": []}
-GEN_JOB_REFS = {}  # jid -> [dataUrl]（参考图 base64 太大，只放内存，不写进 gen_jobs.json）
-GEN_JOB_FIELDS_PUBLIC = ("id", "kind", "status", "progress", "stage", "createdAt", "updatedAt",
-                         "owner", "prompt", "size", "model", "provider", "elapsed", "error", "result",
-                         "requested_refs", "refs_used", "bound")
+# ---------- 生图任务（统一 Job：kind=image.generate，SCHEDULER 为唯一记录） ----------
+_GEN_REFS_LOCK = threading.Lock()
+GEN_JOB_REFS = {}  # legacy_id -> [dataUrl]（参考图 base64 太大，只放内存，不写库）
 
 
-def _gen_jobs_load() -> list:
-    if GEN_JOBS_CACHE["loaded"]:
-        return GEN_JOBS_CACHE["jobs"]
-    try:
-        rows = IMAGE_JOBS.list()
-    except Exception:
-        rows = []
-    jobs = [j for j in rows[:60] if isinstance(j, dict) and j.get("id")]
-    # 上次进程退出时还在 running 的任务：已中断，标失败（线程已不在）
-    changed = False
-    for j in jobs:
-        if j.get("status") == "running":
-            j["status"] = "failed"
-            j["error"] = "服务重启，任务被中断（请重新点击生成）"
-            j["updatedAt"] = int(time.time())
-            changed = True
-    GEN_JOBS_CACHE["jobs"] = jobs
-    GEN_JOBS_CACHE["loaded"] = True
-    if changed:
-        _gen_jobs_write()
-    return jobs
+def _map_sched_status(st: str) -> str:
+    st = str(st or "")
+    if st in ("queued", "running"):
+        return "running"
+    if st == "succeeded":
+        return "done"
+    return "failed"
 
 
-def _gen_jobs_write() -> None:
-    """整册写回 SQLite（studio.db jobs 表 kind='image'），最多保留最近 60 条。"""
-    try:
-        jobs = GEN_JOBS_CACHE["jobs"][:60]
-        GEN_JOBS_CACHE["jobs"] = jobs
-        IMAGE_JOBS.replace_all(jobs)
-    except Exception:
-        pass
-
-
-def _gen_job_persist(j: dict) -> None:
-    try:
-        IMAGE_JOBS.upsert(j)
-    except Exception:
-        pass
-
-
-def _gen_job_find(jid: str):
-    for j in GEN_JOBS_CACHE["jobs"]:
-        if j.get("id") == jid:
-            return j
-    return None
-
-
-def _gen_job_public(j: dict) -> dict:
-    return {k: j.get(k) for k in GEN_JOB_FIELDS_PUBLIC}
+def image_job_public(job: dict) -> dict:
+    """调度任务（image.generate）→ 前端 ImageJob 形状（保留 id=gi_xxx 等旧字段）。"""
+    job = job if isinstance(job, dict) else {}
+    payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+    result = job.get("result") if isinstance(job.get("result"), dict) else None
+    st = str(job.get("status") or "")
+    status = _map_sched_status(st)
+    created = int(job.get("created_at") or 0)
+    started = int(job.get("started_at") or 0)
+    finished = int(job.get("finished_at") or 0)
+    elapsed = (result or {}).get("elapsed")
+    if elapsed in (None, "") and started and finished:
+        elapsed = round(max(0.0, float(finished - started)), 1)
+    error = ""
+    if status == "failed":
+        err = job.get("error")
+        if isinstance(err, dict):
+            error = str(err.get("message") or err.get("code") or "")
+        else:
+            error = str(err or "")
+        if st == "cancelled" and not error:
+            error = "任务已取消"
+        elif st == "interrupted" and not error:
+            error = "服务重启，任务被中断（请重新点击生成）"
+    stage = str(job.get("stage") or "")
+    if st == "queued":
+        stage = stage or "排队中"
+    legacy_id = str(payload.get("legacy_id") or job.get("legacy_id") or job.get("id") or "")
+    return {
+        "id": legacy_id,
+        "sched_id": str(job.get("id") or ""),
+        "kind": "image",
+        "status": status,
+        "progress": 100 if status == "done" else int(job.get("progress") or 0),
+        "stage": stage,
+        "createdAt": created,
+        "updatedAt": finished or started or created,
+        "owner": payload.get("owner") if isinstance(payload.get("owner"), dict) else {"type": "gen"},
+        "prompt": payload.get("prompt") or "",
+        "size": payload.get("size") or "",
+        "seed": payload.get("seed"),
+        "steps": payload.get("steps"),
+        "provider": payload.get("provider") or "",
+        "model": ((result or {}).get("model") if isinstance(result, dict) else "") or payload.get("model") or "",
+        "requested_refs": int(payload.get("requested_refs") or 0),
+        "refs_used": int(((result or {}).get("refs_used") if isinstance(result, dict) else 0) or 0),
+        "elapsed": elapsed,
+        "error": error,
+        "result": result,
+        "bound": (result or {}).get("bound") if isinstance(result, dict) else None,
+    }
 
 
 def gen_jobs_public(active_only: bool = False) -> list:
-    with GEN_JOBS_LOCK:
-        jobs = _gen_jobs_load()
-        out = [_gen_job_public(j) for j in jobs if (not active_only or j.get("status") == "running")]
+    """生图任务列表：从调度器投影（不再有独立的 legacy 生图记录）。"""
+    try:
+        jobs = SCHEDULER.list_jobs(kind="image.generate", limit=60)
+    except Exception:
+        jobs = []
+    out = [image_job_public(j) for j in jobs if isinstance(j, dict) and j.get("kind") == "image.generate"]
+    if active_only:
+        out = [j for j in out if j.get("status") == "running"]
+    out.sort(key=lambda j: (-int(j.get("createdAt") or 0), str(j.get("sched_id") or "")), reverse=True)
     return out[:40]
 
 
-def _gen_job_update(jid: str, **patch) -> None:
-    pub = None
-    with GEN_JOBS_LOCK:
-        j = _gen_job_find(jid)
-        if not j:
-            return
-        j.update(patch)
-        j["updatedAt"] = int(time.time())
-        _gen_job_persist(j)
-        pub = _gen_job_public(j)
-    if pub:
-        try:
-            _EVENT_HUB.publish("image.updated", {"job": pub}, persist=True)
-        except Exception:
-            pass
+def image_job_by_legacy(jid: str):
+    """按 legacy 生图 id（gi_xxx）或调度任务 id 查最近的任务投影；找不到返回 None。"""
+    jid = str(jid or "").strip()
+    if not jid:
+        return None
+    try:
+        jobs = SCHEDULER.list_jobs(kind="image.generate", limit=60)
+    except Exception:
+        jobs = []
+    for j in jobs:
+        p = j.get("payload") if isinstance(j.get("payload"), dict) else {}
+        if str(j.get("id") or "") == jid or str(p.get("legacy_id") or "") == jid or str(j.get("legacy_id") or "") == jid:
+            return image_job_public(j)
+    return None
 
 
-def cancel_legacy_job(jid: str) -> None:
-    """调度层取消排队的生图任务时，把 legacy 生图记录标成已取消（避免前端一直看到 running）。"""
-    pub = None
-    with GEN_JOBS_LOCK:
-        _gen_jobs_load()
-        j = _gen_job_find(jid)
-        if not j or j.get("status") != "running":
-            return
-        j.update(status="failed", stage="已取消", error="任务已取消", updatedAt=int(time.time()))
-        _gen_job_persist(j)
-        pub = _gen_job_public(j)
-    if pub:
-        try:
-            _EVENT_HUB.publish("image.updated", {"job": pub}, persist=True)
-        except Exception:
-            pass
+def image_job_by_sched(sched_id: str):
+    jid = str(sched_id or "").strip()
+    if not jid:
+        return None
+    j = SCHEDULER.get_job(jid)
+    if j is not None and j.get("kind") == "image.generate":
+        return image_job_public(j)
+    return None
 
 
 _IMAGE_POLICY_ERR_RE = re.compile(
@@ -500,29 +505,29 @@ def _image_safe_retry_prompt(prompt: str, owner: dict, cfg: dict) -> str:
     return out if out and out != str(prompt or "").strip() else ""
 
 
-def _gen_image_worker(jid: str, cfg: dict, tela_url: str, sched_ctx=None, raise_on_error: bool = False):
-    """执行一条生图任务并更新服务端生图任务记录（供 SSE image.updated / 列表查询）。
+def _gen_image_worker(job_payload: dict, cfg: dict, tela_url: str, sched_ctx=None, raise_on_error: bool = True):
+    """执行一条生图任务（由 JobScheduler 的 image.generate worker 调用）。
 
-    sched_ctx：JobScheduler 上下文（同步汇报进度/阶段，失败时按 raise_on_error 抛给调度器）。
-    返回产物摘要 dict（media_id / iid 等），失败返回 None 或向上抛。
+    进度/阶段直接写调度任务（job.updated 事件），不再写第二份 legacy 记录。
+    返回产物摘要 dict（iid / media_id / bound / refs_used / elapsed），失败抛异常或返回 None。
     """
-    with GEN_JOBS_LOCK:
-        j = _gen_job_find(jid)
-        job = dict(j) if j else None
-    if not job:
-        return None
+    job = dict(job_payload) if isinstance(job_payload, dict) else {}
+    jid = str(job.get("legacy_id") or "")
     t0 = time.time()
-    last = {"p": 0}
+    last = {"p": -1, "stage": ""}
 
     def cb(p, stage):
         p = max(0, min(99, int(p)))
-        if p <= last["p"] and stage == last.get("stage"):
+        if p <= last["p"] and stage == last["stage"]:
             return
         last["p"] = p
         last["stage"] = stage
-        _gen_job_update(jid, progress=p, stage=stage, elapsed=round(time.time() - t0, 1))
         if sched_ctx is not None:
             sched_ctx.update(progress=p, stage=stage)
+
+    def _drop_refs():
+        with _GEN_REFS_LOCK:
+            GEN_JOB_REFS.pop(jid, None)
 
     try:
         if sched_ctx is not None:
@@ -532,26 +537,27 @@ def _gen_image_worker(jid: str, cfg: dict, tela_url: str, sched_ctx=None, raise_
         size = job.get("size") or "1024x1024"
         seed = job.get("seed")
         steps = job.get("steps")
+        owner = job.get("owner") if isinstance(job.get("owner"), dict) else {}
+        refs_data = []
         if provider == "comfyui":
             res = comfy_generate(cfg, prompt, size=size, seed=seed, steps=steps, progress_cb=cb)
-            refs_used = 0
         else:
-            refs_data = GEN_JOB_REFS.pop(jid, []) or []
+            with _GEN_REFS_LOCK:
+                refs_data = GEN_JOB_REFS.pop(jid, []) or []
             try:
                 res = tela_image_generate(cfg, tela_url, prompt, size=size, seed=seed, steps=steps,
                                           refs_data=refs_data, progress_cb=cb)
             except Exception as exc:
                 retry_prompt = ""
                 if _is_image_policy_error(str(exc)):
-                    retry_prompt = _image_safe_retry_prompt(prompt, job.get("owner") or {}, cfg)
+                    retry_prompt = _image_safe_retry_prompt(prompt, owner, cfg)
                 if not retry_prompt or retry_prompt == prompt:
                     raise
                 prompt = retry_prompt
-                _gen_job_update(jid, prompt=prompt, stage="触发内容审核，改用合规描述重试…")
                 cb(15, "触发内容审核，改用合规描述重试…")
                 res = tela_image_generate(cfg, tela_url, prompt, size=size, seed=seed, steps=steps,
                                           refs_data=refs_data, progress_cb=cb)
-            refs_used = len(refs_data)
+        refs_used = len(refs_data)
         if sched_ctx is not None:
             sched_ctx.check_cancelled()
         cb(96, "保存图片并回填…")
@@ -569,14 +575,14 @@ def _gen_image_worker(jid: str, cfg: dict, tela_url: str, sched_ctx=None, raise_
         saved = image_save(cfg, meta)
         try:
             _EVENT_HUB.publish("media.created", {"id": saved.get("id"), "kind": "image",
-                                                 "project_id": (job.get("owner") or {}).get("project") or ""},
+                                                 "project_id": owner.get("project") or ""},
                                persist=True)
         except Exception:
             pass
         result = {k: saved.get(k) for k in ("id", "w", "h", "size", "seed", "model", "elapsed", "createdAt")}
         result["iid"] = saved.get("id")
+        result["media_id"] = saved.get("id")
         bound = None
-        owner = job.get("owner") if isinstance(job.get("owner"), dict) else {}
         if owner.get("type") == "asset" and owner.get("code"):
             ok, payload = bind_asset_image(cfg, str(owner.get("code")), saved["id"], True, owner.get("project"))
             bound = {"ok": bool(ok), "asset": (payload or {}).get("asset") if ok else None,
@@ -584,26 +590,22 @@ def _gen_image_worker(jid: str, cfg: dict, tela_url: str, sched_ctx=None, raise_
                      "error": "" if ok else (payload or {}).get("error") or ""}
             if not ok:
                 result["bind_error"] = bound["error"]
-        _gen_job_update(jid, status="done", progress=100, stage="完成", result=result, bound=bound,
-                        refs_used=refs_used, elapsed=round(time.time() - t0, 1))
         result["bound"] = bound
         result["refs_used"] = refs_used
         result["elapsed"] = round(time.time() - t0, 1)
         return result
     except JobCancelled:
-        GEN_JOB_REFS.pop(jid, None)
-        _gen_job_update(jid, status="failed", stage="已取消", error="任务已取消", elapsed=round(time.time() - t0, 1))
+        _drop_refs()
         raise
-    except Exception as exc:
-        GEN_JOB_REFS.pop(jid, None)
-        _gen_job_update(jid, status="failed", stage="失败", error=str(exc), elapsed=round(time.time() - t0, 1))
+    except Exception:
+        _drop_refs()
         if raise_on_error:
             raise
         return None
 
 
 def gen_image_submit(cfg: dict, tela_url: str, body: dict) -> tuple:
-    """校验并提交一个后台生图任务；返回 (http_status, payload)。"""
+    """校验并提交一个后台生图任务（统一入调度器）；返回 (http_status, payload)。"""
     body = body if isinstance(body, dict) else {}
     prompt = str(body.get("prompt") or "").strip()
     if not prompt:
@@ -640,53 +642,39 @@ def gen_image_submit(cfg: dict, tela_url: str, body: dict) -> tuple:
     size = str(body.get("size") or "1024x1024").strip()
     steps = body.get("steps")
     seed = body.get("seed")
-    with GEN_JOBS_LOCK:
-        jobs = _gen_jobs_load()
-        # 已有同一归属资产在跑的生图：直接返回那一条，避免重复提交
-        for j in jobs:
-            if j.get("status") == "running" and owner["type"] == "asset" and \
-                    (j.get("owner") or {}).get("type") == "asset" and (j.get("owner") or {}).get("code") == owner.get("code"):
-                return 200, {"ok": True, "job": _gen_job_public(j), "reused": True,
-                             "provider": j.get("provider")}
-        # 同时只允许一个生图任务（GPU 一次一个）；若已有别的在跑则排队拒绝
-        running = [j for j in jobs if j.get("status") == "running"]
-        if running:
-            return 409, {"ok": False, "error": "已有图片正在生成（%s），等它跑完再点" %
-                         ((running[0].get("owner") or {}).get("code") or "工作台"),
-                         "job": _gen_job_public(running[0])}
-        jid = "gi_" + base64.b32encode(os.urandom(6)).decode("ascii").lower().replace("=", "")[:8]
-        job = {
-            "id": jid, "kind": "image", "status": "running", "progress": 2, "stage": "已提交",
-            "createdAt": int(time.time()), "updatedAt": int(time.time()),
-            "owner": owner, "prompt": prompt, "size": size, "seed": seed,
-            "steps": steps if steps not in ("", None) else None,
-            "provider": provider,
-            "requested_refs": len(refs_data),
-            "model": (comfy_cfg(cfg)["model"] if provider == "comfyui"
-                      else (((cfg.get("models") or {}).get("image") or {}).get("checkpoint") or IMAGE_MODEL_FILE)),
-            "error": "", "result": None,
-        }
-        jobs.insert(0, job)
-        GEN_JOBS_CACHE["jobs"] = jobs[:60]
-        _gen_jobs_write()
+    if provider == "tela":
+        err = served_mode_error(cfg, tela_url, "image")
+        if err:
+            code = "runtime_not_ready" if "未就绪" in err else "model_mismatch"
+            return (503 if code == "runtime_not_ready" else 409), {"ok": False, "error": err, "code": code}
+    jid = "gi_" + base64.b32encode(os.urandom(6)).decode("ascii").lower().replace("=", "")[:8]
     if refs_data and provider == "tela":
-        GEN_JOB_REFS[jid] = refs_data
+        with _GEN_REFS_LOCK:
+            GEN_JOB_REFS[jid] = refs_data
+    model = (comfy_cfg(cfg)["model"] if provider == "comfyui"
+             else (((cfg.get("models") or {}).get("image") or {}).get("checkpoint") or IMAGE_MODEL_FILE))
     cfg_snap = job_cfg_snapshot(cfg)
-    # P3：统一走 JobScheduler（image.generate，GPU 车道 + GpuArbiter 租约 + SSE job.updated）；
-    # 调度器不可用（例如单元测试直接调用未启动调度器）时退回旧后台线程，任务不丢。
+    # 同一归属资产正在排队/生成时由调度器幂等命中返回已有任务（不再用“同时只允许一个生图任务”的 409 粗拦截）
+    idem = ("image:asset:%s:%s" % (owner.get("project") or "", owner.get("code"))
+            if owner["type"] == "asset" and owner.get("code") else "")
     try:
         from ..runtime import workers as _runtime_workers
         _runtime_workers.ensure_registered()
         sched_job = SCHEDULER.submit(
             "image.generate",
             payload={"legacy_id": jid, "provider": provider, "owner": owner, "prompt": prompt,
-                     "size": size, "cfg": cfg_snap, "tela_url": tela_url},
+                     "size": size, "seed": seed, "steps": steps if steps not in ("", None) else None,
+                     "model": model, "requested_refs": len(refs_data),
+                     "cfg": cfg_snap, "tela_url": tela_url},
             resource=("gpu:comfy:image" if provider == "comfyui" else "gpu:tela:image"),
-            priority=10, legacy_id=jid,
-            idempotency_key=(("image:asset:%s:%s" % (owner.get("project") or "", owner.get("code")))
-                             if owner.get("type") == "asset" and owner.get("code") else ""),
+            priority=10, legacy_id=jid, idempotency_key=idem,
         )
-        _gen_job_update(jid, sched_id=str(sched_job.get("id") or ""))
-    except Exception:
-        threading.Thread(target=_gen_image_worker, args=(jid, cfg_snap, tela_url), daemon=True).start()
-    return 200, {"ok": True, "job": _gen_job_public(job), "provider": provider}
+    except Exception as exc:
+        with _GEN_REFS_LOCK:
+            GEN_JOB_REFS.pop(jid, None)
+        return 503, {"ok": False, "error": "调度器不可用：%s" % exc, "code": "scheduler_unavailable"}
+    reused = bool(sched_job.get("_deduped"))
+    if reused:
+        with _GEN_REFS_LOCK:
+            GEN_JOB_REFS.pop(jid, None)
+    return 200, {"ok": True, "job": image_job_public(sched_job), "provider": provider, "reused": reused}

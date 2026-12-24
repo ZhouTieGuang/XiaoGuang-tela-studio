@@ -20,9 +20,12 @@ def test_settings_and_llm_post_aliases(client):
     assert r.status_code == 200 and "provider" in r.json()
 
 
-def test_video_jobs_sync_and_sse_stream(client, monkeypatch):
-    r = client.put("/api/v1/video-jobs", json={"jobs": [{"id": "vid123456", "prompt": "p", "status": "completed", "createdAt": 1}]})
-    assert r.status_code == 200 and r.json()["count"] == 1
+def test_video_jobs_sync_and_sse_stream(api_env, client, monkeypatch):
+    from studio.services.jobs_store import jobs_upsert
+    jobs_upsert({"id": "vid123456", "prompt": "p", "status": "completed", "createdAt": 1})
+    # PUT /video-jobs（前端整表回写）已随统一 Job 移除：任务记录只由服务端调度器维护
+    r = client.put("/api/v1/video-jobs", json={"jobs": []})
+    assert r.status_code in (404, 405)
     r = client.get("/api/v1/video-jobs")
     assert r.status_code == 200 and any(j["id"] == "vid123456" for j in r.json()["jobs"])
 
@@ -77,20 +80,19 @@ def test_image_jobs_route_and_event(api_env, client, monkeypatch):
     r = client.post("/api/v1/image-jobs", json={})
     assert r.status_code == 400 and r.json()["error"]["code"] == "image_job_rejected"
 
-    # _gen_job_update 应发布 image.updated 事件（供前端 SSE 无轮询刷新）
-    seen = []
-    from studio.runtime.events import HUB
-    original = HUB.publish
-
-    def spy(type_, data=None, persist=True):
-        seen.append(type_)
-        return original(type_, data, persist)
-
-    monkeypatch.setattr(HUB, "publish", spy)
-    ig.GEN_JOBS_CACHE["loaded"] = True
-    ig.GEN_JOBS_CACHE["jobs"] = [dict(job)]
-    ig._gen_job_update("gi_test1234", progress=30)
-    assert "image.updated" in seen
+    # 统一 Job 后不再有 legacy 生图记录：image.updated 事件由 job.updated(image.generate) 附带的投影生成
+    from studio.api.routers.jobs import _image_event_for_job_update
+    from studio.runtime.scheduler import SCHEDULER
+    fake = {"id": "job_x123456", "kind": "image.generate", "status": "running", "progress": 30, "stage": "出图中",
+            "payload": {"legacy_id": "gi_test1234", "owner": {"type": "gen"}, "prompt": "p", "size": "1024x1024",
+                        "provider": "tela", "model": "m"}}
+    monkeypatch.setattr(SCHEDULER, "get_job", lambda jid: fake if jid == "job_x123456" else None)
+    extra = _image_event_for_job_update({"type": "job.updated", "at": 1.0,
+                                         "data": {"job": {"id": "job_x123456", "kind": "image.generate"}}})
+    assert extra and extra["type"] == "image.updated"
+    assert extra["data"]["job"]["id"] == "gi_test1234" and extra["data"]["job"]["progress"] == 30
+    assert extra["data"]["job"]["status"] == "running"
+    assert _image_event_for_job_update({"type": "job.updated", "data": {"job": {"id": "j", "kind": "video.generate"}}}) is None
 
 
 def test_image_file_variant_jpg_returns_image_not_sidecar(api_env, client):

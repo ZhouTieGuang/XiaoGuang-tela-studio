@@ -76,8 +76,10 @@ export const submitImageJob = (body: any) => api('/image-jobs', { method: 'POST'
 export const cancelImageJob = (jid: string) => api('/image-jobs/' + encodeURIComponent(jid) + '/cancel', { method: 'POST', json: {} })
 
 export const listVideoJobs = () => api('/video-jobs')
-export const syncVideoJobs = (body: any) => api('/video-jobs', { method: 'PUT', json: body })
+export const submitVideoJob = (body: any) => api('/video-jobs', { method: 'POST', json: body })
 export const videoJobStreamUrl = (jid: string) => apiUrl('/video-jobs/' + encodeURIComponent(jid) + '/stream')
+export const videoJobPreviewUrl = (jid: string, t = 0) =>
+  apiUrl('/video-jobs/' + encodeURIComponent(jid) + '/preview') + (t ? '?t=' + t : '')
 
 export const getBatch = () => api('/batches')
 export const startBatch = (pid: string, body: any) =>

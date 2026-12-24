@@ -13,7 +13,6 @@
   assets/sensitive.py  敏感资产（尸体/首级等）合规替代
   assets/normalize.py  资产出图提示词整理（纯内容 + 统一规范）
   text/json_salvage.py LLM JSON 提取与截断救回
-  storyboard/          分镜 schema、模板、清洗、渲染、md 校验、参考图规划
+  storyboard/          分镜 schema、模板、清洗、渲染、md 校验
   compose_plan.py      合成镜头清单 / 指纹 / ffmpeg 命令构造
-  fingerprint.py       资产图与视频帧的内容指纹（防漂移）
 """

@@ -86,3 +86,15 @@ def events_tail(limit: int = 50) -> list[dict]:
             payload = {}
         out.append({"id": int(row["id"]), "at": float(row["at"]), "type": row["type"], "payload": payload})
     return out
+
+
+def event_prune(keep_last: int = 5000, max_age_days: float = 14.0) -> int:
+    """事件保留策略：只保留最近 keep_last 条且不超过 max_age_days 的事件，返回删除条数。"""
+    keep = max(100, int(keep_last or 5000))
+    cutoff_at = time.time() - max(1.0, float(max_age_days or 14.0)) * 86400.0
+    with db.transaction() as conn:
+        row = conn.execute("SELECT MAX(id) AS mx FROM events").fetchone()
+        mx = int(row["mx"] or 0) if row else 0
+        min_keep_id = max(0, mx - keep)
+        cur = conn.execute("DELETE FROM events WHERE id <= ? OR at < ?", (min_keep_id, cutoff_at))
+        return int(cur.rowcount or 0)

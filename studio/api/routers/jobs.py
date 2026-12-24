@@ -2,6 +2,7 @@
 """任务、事件流（SSE）、批量任务、草稿。"""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
@@ -12,30 +13,45 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import context
 from ..errors import ApiError
+from ..schemas import (BatchEnvelope, BatchStartResponse, ImageJobListResponse, ImageJobSubmitResponse,
+                       JobEnvelope, JobListResponse, VideoJobListResponse, VideoJobSubmitResponse)
 
 router = APIRouter(tags=["jobs"])
 
 
-# ---------- 视频任务记录（旧 /jobs 持久化）与进度事件流 ----------
-@router.get("/video-jobs")
+# ---------- 视频任务（统一 Job：kind=video.generate + 旧 VIDEO_JOBS 历史行只读兼容） ----------
+@router.get("/video-jobs", response_model=VideoJobListResponse)
 def get_video_jobs():
-    from ...services.jobs_store import jobs_load
-    try:
-        from ...services.video_jobs import reconcile_video_jobs
-        reconcile_video_jobs(context.cfg(), context.tela_url())
-    except Exception:
-        pass
-    data = jobs_load() or {}
-    return {"jobs": data.get("jobs") or [], "updated_at": data.get("updated_at") or 0}
+    from ...services.video_gen import video_jobs_public
+    jobs = video_jobs_public()
+    updated = max([int(j.get("createdAt") or 0) for j in jobs] or [0])
+    return {"jobs": jobs, "updated_at": updated}
 
 
-@router.put("/video-jobs")
-def put_video_jobs(body: dict = Body(...)):
-    from ...services.jobs_store import jobs_merge_client
-    data = body if isinstance(body, dict) else {"jobs": []}
-    saved = jobs_merge_client(data)
-    return {"ok": True, "count": len(saved["jobs"]), "added": saved.get("_added", 0),
-            "updated_at": saved["updated_at"]}
+@router.post("/video-jobs", status_code=202, response_model=VideoJobSubmitResponse)
+def create_video_job(body: dict | None = Body(default=None)):
+    from ...services.video_gen import submit_video_job
+    data = body if isinstance(body, dict) else {}
+    status, payload = submit_video_job(context.cfg(), context.tela_url(), data)
+    if status != 200 or not payload.get("ok"):
+        raise ApiError(status if status >= 400 else 409,
+                       str((payload or {}).get("code") or "video_job_rejected"),
+                       str((payload or {}).get("error") or "无法提交视频任务"), payload)
+    return {"job_id": payload.get("job_id"), "job": payload.get("job")}
+
+
+@router.get("/video-jobs/{jid}/preview")
+def get_video_job_preview(jid: str):
+    """实时预览帧：前端只认统一任务 id，由服务端映射到 Tela 上游任务 id 再取图。"""
+    from ...services.video_gen import fetch_preview_for_job
+    jid = str(jid or "").strip()
+    res = fetch_preview_for_job(context.cfg(), context.tela_url(), jid)
+    if not res:
+        raise ApiError(404, "preview_unavailable", "预览不可用")
+    status, raw, ctype = res
+    if status != 200 or not raw:
+        raise ApiError(404, "preview_unavailable", "预览不可用")
+    return Response(content=raw, media_type=ctype, headers={"Cache-Control": "no-store"})
 
 
 def _tela_video_get(tela_url: str, cfg: dict, jid: str):
@@ -59,72 +75,122 @@ def _tela_video_get(tela_url: str, cfg: dict, jid: str):
 
 @router.get("/video-jobs/{jid}/stream")
 async def stream_video_job(jid: str, request: Request):
-    """服务端跟踪 Tela 视频任务并转成 SSE（前端仅 1 条长连接，不再逐个轮询 /v1/videos）。"""
+    """视频任务进度 SSE。
+
+    统一 Job 时代：从调度任务（video.generate）投影成 video.updated 事件（不再轮询 Tela）；
+    只有历史遗留的旧任务 id（不在调度器里）才回落到旧的 Tela 直查路径。
+    """
     from starlette.concurrency import run_in_threadpool
+    from ...runtime.events import CLOSED, HUB
+    from ...runtime.scheduler import SCHEDULER
+    from ...services.video_gen import video_update_from_job
     jid = str(jid or "").strip()
     if not jid or not jid.replace("-", "").replace("_", "").isalnum():
         raise ApiError(400, "bad_id", "bad job id")
     cfg = context.cfg()
     tela = context.tela_url()
 
+    def _sse(job: dict) -> str:
+        return "event: video.updated\ndata: %s\n\n" % json.dumps(video_update_from_job(job), ensure_ascii=False)
+
     async def gen():
         t0 = time.time()
+        yield ": connected\n\n"
+        # 1) 统一 Job：从调度任务投影进度
         try:
-            yield ": connected\n\n"
-            while True:
-                if await request.is_disconnected():
-                    break
-                if time.time() - t0 > 45 * 60:
-                    yield "event: video.error\ndata: %s\n\n" % json.dumps(
-                        {"message": "任务等待超时（超过 45 分钟没有结束）"}, ensure_ascii=False)
-                    break
+            job = await run_in_threadpool(SCHEDULER.get_job, jid)
+        except Exception:
+            job = None
+        if job is not None and job.get("kind") == "video.generate":
+            yield _sse(job)
+            if str(job.get("status") or "") in ("queued", "running"):
+                sub = HUB.open_subscription(None)
+                last_out = time.time()
                 try:
-                    status, data = await run_in_threadpool(_tela_video_get, tela, cfg, jid)
-                except Exception as exc:
-                    yield "event: video.error\ndata: %s\n\n" % json.dumps(
-                        {"message": "查询任务状态失败：%s" % exc, "retry": True}, ensure_ascii=False)
-                    await run_in_threadpool(time.sleep, 1.5)
-                    continue
-                if status == 404:
-                    yield "event: video.error\ndata: %s\n\n" % json.dumps(
-                        {"message": "Tela 已无此任务（服务重启或结果过期）", "status": 404}, ensure_ascii=False)
-                    break
-                if status != 200:
-                    msg = ""
-                    if isinstance(data, dict):
-                        msg = str((data.get("error") or {}).get("message") or data.get("error") or "")
-                    yield "event: video.error\ndata: %s\n\n" % json.dumps(
-                        {"message": msg or ("HTTP %d" % status), "status": status}, ensure_ascii=False)
-                    break
-                yield "event: video.updated\ndata: %s\n\n" % json.dumps(data, ensure_ascii=False)
-                st = str((data or {}).get("status") or "")
-                if st not in ("queued", "in_progress"):
-                    # 终端状态写回任务库，避免单镜任务只靠前端本地状态、重启后丢失耗时或卡在运行中
-                    patch = {"status": st}
-                    if st == "completed":
-                        patch["progress"] = 100
-                        patch["error"] = None
-                    elif st in ("failed", "cancelled"):
-                        err_obj = (data or {}).get("error")
-                        if isinstance(err_obj, dict):
-                            patch["error"] = str(err_obj.get("message") or json.dumps(err_obj, ensure_ascii=False))
-                        else:
-                            patch["error"] = str(err_obj or ("任务已取消" if st == "cancelled" else "视频生成失败"))
+                    while True:
+                        if await request.is_disconnected():
+                            break
+                        if time.time() - t0 > 45 * 60:
+                            yield "event: video.error\ndata: %s\n\n" % json.dumps(
+                                {"message": "任务等待超时（超过 45 分钟没有结束）"}, ensure_ascii=False)
+                            break
+                        # 非阻塞轮询事件队列（不占线程池线程），空转时每 5s 发一次 ping
+                        ev = sub.next_event_nowait()
+                        if ev is None:
+                            if time.time() - last_out >= 5.0:
+                                last_out = time.time()
+                                yield ": ping\n\n"
+                            await asyncio.sleep(0.1)
+                            continue
+                        last_out = time.time()
+                        if ev is CLOSED:
+                            break
+                        if ev.get("type") != "job.updated":
+                            continue
+                        j = (ev.get("data") or {}).get("job") or {}
+                        if str(j.get("id") or "") != jid or j.get("kind") != "video.generate":
+                            continue
+                        yield _sse(j)
+                        if str(j.get("status") or "") not in ("queued", "running"):
+                            break
+                finally:
                     try:
-                        ev = float((data or {}).get("elapsed_s"))
-                        if ev > 0:
-                            patch["elapsed"] = round(ev, 3)
-                    except (TypeError, ValueError):
-                        pass
-                    try:
-                        from ...services.jobs_store import jobs_patch_locked
-                        await run_in_threadpool(jobs_patch_locked, jid, patch)
+                        sub.close()
                     except Exception:
                         pass
-                    break
-                await run_in_threadpool(time.sleep, 0.7)
-        finally:
-            pass
+            return
+        # 2) 历史任务 id（旧版直接提交 Tela 留下的记录）：保持原来的 Tela 轮询路径
+        while True:
+            if await request.is_disconnected():
+                break
+            if time.time() - t0 > 45 * 60:
+                yield "event: video.error\ndata: %s\n\n" % json.dumps(
+                    {"message": "任务等待超时（超过 45 分钟没有结束）"}, ensure_ascii=False)
+                break
+            try:
+                status, data = await run_in_threadpool(_tela_video_get, tela, cfg, jid)
+            except Exception as exc:
+                yield "event: video.error\ndata: %s\n\n" % json.dumps(
+                    {"message": "查询任务状态失败：%s" % exc, "retry": True}, ensure_ascii=False)
+                await asyncio.sleep(1.5)
+                continue
+            if status == 404:
+                yield "event: video.error\ndata: %s\n\n" % json.dumps(
+                    {"message": "Tela 已无此任务（服务重启或结果过期）", "status": 404}, ensure_ascii=False)
+                break
+            if status != 200:
+                msg = ""
+                if isinstance(data, dict):
+                    msg = str((data.get("error") or {}).get("message") or data.get("error") or "")
+                yield "event: video.error\ndata: %s\n\n" % json.dumps(
+                    {"message": msg or ("HTTP %d" % status), "status": status}, ensure_ascii=False)
+                break
+            yield "event: video.updated\ndata: %s\n\n" % json.dumps(data, ensure_ascii=False)
+            st = str((data or {}).get("status") or "")
+            if st not in ("queued", "in_progress"):
+                patch = {"status": st}
+                if st == "completed":
+                    patch["progress"] = 100
+                    patch["error"] = None
+                elif st in ("failed", "cancelled"):
+                    err_obj = (data or {}).get("error")
+                    if isinstance(err_obj, dict):
+                        patch["error"] = str(err_obj.get("message") or json.dumps(err_obj, ensure_ascii=False))
+                    else:
+                        patch["error"] = str(err_obj or ("任务已取消" if st == "cancelled" else "视频生成失败"))
+                try:
+                    ev = float((data or {}).get("elapsed_s"))
+                    if ev > 0:
+                        patch["elapsed"] = round(ev, 3)
+                except (TypeError, ValueError):
+                    pass
+                try:
+                    from ...services.jobs_store import jobs_patch_locked
+                    await run_in_threadpool(jobs_patch_locked, jid, patch)
+                except Exception:
+                    pass
+                break
+            await asyncio.sleep(0.7)
 
     return StreamingResponse(gen(), media_type="text/event-stream; charset=utf-8",
                              headers={"Cache-Control": "no-cache, no-transform",
@@ -132,13 +198,13 @@ async def stream_video_job(jid: str, request: Request):
 
 
 # ---------- 图片生成任务 ----------
-@router.get("/image-jobs")
+@router.get("/image-jobs", response_model=ImageJobListResponse)
 def list_image_jobs(active_only: bool = Query(False)):
     from ...services.image_gen import gen_jobs_public
     return {"jobs": gen_jobs_public(active_only=active_only)}
 
 
-@router.post("/image-jobs", status_code=202)
+@router.post("/image-jobs", status_code=202, response_model=ImageJobSubmitResponse)
 def create_image_job(body: dict | None = Body(default=None)):
     from ...services.image_gen import gen_image_submit
     data = body if isinstance(body, dict) else {}
@@ -151,15 +217,15 @@ def create_image_job(body: dict | None = Body(default=None)):
             "reused": bool(payload.get("reused"))}
 
 
-@router.post("/image-jobs/{jid}/cancel")
+@router.post("/image-jobs/{jid}/cancel", response_model=JobEnvelope)
 def cancel_image_job(jid: str):
     from ...runtime.scheduler import SCHEDULER, public_job
-    from ...services.image_gen import cancel_legacy_job
     jid = str(jid or "").strip()
     for j in SCHEDULER.list_jobs(active_only=True, limit=1000):
+        if j.get("kind") != "image.generate":
+            continue
         if str(j.get("legacy_id") or "") == jid or str(j.get("id") or "") == jid:
             job = SCHEDULER.cancel(str(j.get("id") or ""))
-            cancel_legacy_job(jid)
             return {"job": public_job(job or j)}
     raise ApiError(404, "job_not_found", "没有运行中的生图任务：%s" % jid)
 
@@ -202,7 +268,7 @@ def _merged_jobs(active_only: bool = False, kind: str = "", status: str = "", li
     if kind:
         k = str(kind)
         if k == "video":
-            items = [j for j in items if j.get("source") == "video" or j.get("kind") == "video"]
+            items = [j for j in items if j.get("source") == "video" or j.get("kind") in ("video", "video.generate")]
         elif k == "image":
             items = [j for j in items if j.get("kind") in ("image", "image.generate")]
         else:
@@ -219,7 +285,7 @@ def _merged_jobs(active_only: bool = False, kind: str = "", status: str = "", li
     return items[:lim]
 
 
-@router.get("/jobs")
+@router.get("/jobs", response_model=JobListResponse)
 def list_jobs(active: bool = Query(False), kind: str = Query(""), status: str = Query(""),
               limit: int = Query(100, ge=1, le=1000)):
     from ...runtime.scheduler import SCHEDULER
@@ -227,7 +293,7 @@ def list_jobs(active: bool = Query(False), kind: str = Query(""), status: str = 
     return {"jobs": items, "total": len(items), "stats": SCHEDULER.stats()}
 
 
-@router.get("/jobs/{jid}")
+@router.get("/jobs/{jid}", response_model=JobEnvelope)
 def get_job(jid: str):
     from ...runtime.scheduler import SCHEDULER, public_job
     jid = str(jid or "").strip()
@@ -248,7 +314,7 @@ def get_job(jid: str):
     raise ApiError(404, "job_not_found", "任务不存在：%s" % jid)
 
 
-@router.post("/jobs/{jid}/cancel")
+@router.post("/jobs/{jid}/cancel", response_model=JobEnvelope)
 def cancel_job(jid: str):
     from ...runtime.scheduler import SCHEDULER, public_job
     jid = str(jid or "").strip()
@@ -270,6 +336,25 @@ def cancel_job(jid: str):
     return {"job": public_job(job)}
 
 
+def _image_event_for_job_update(ev: dict):
+    """job.updated(image.generate) → 附带一份投影好的 image.updated，兼容前端既有生图监听。"""
+    if not isinstance(ev, dict) or ev.get("type") != "job.updated":
+        return None
+    j = (ev.get("data") or {}).get("job") or {}
+    if not isinstance(j, dict) or j.get("kind") != "image.generate":
+        return None
+    try:
+        from ...runtime.scheduler import SCHEDULER
+        from ...services.image_gen import image_job_public
+        full = SCHEDULER.get_job(str(j.get("id") or "")) or j
+        pub = image_job_public(full)
+        if not pub.get("id"):
+            return None
+        return {"at": ev.get("at"), "type": "image.updated", "data": {"job": pub}}
+    except Exception:
+        return None
+
+
 # ---------- 事件流 /api/v1/events（SSE，支持 Last-Event-ID 回放） ----------
 @router.get("/events")
 async def events(request: Request, last_id: str = Query(""), timeout: float = Query(0.0, ge=0, le=60)):
@@ -280,6 +365,7 @@ async def events(request: Request, last_id: str = Query(""), timeout: float = Qu
 
     async def gen():
         t0 = time.time()
+        last_out = time.time()
         try:
             yield ": connected\n\n"
             while True:
@@ -288,20 +374,26 @@ async def events(request: Request, last_id: str = Query(""), timeout: float = Qu
                 remaining = None if timeout <= 0 else timeout - (time.time() - t0)
                 if remaining is not None and remaining <= 0:
                     break
-                wait_s = 10.0 if remaining is None else max(0.05, min(10.0, remaining))
-                ev = await run_in_threadpool(sub.next_event, wait_s)
+                ev = sub.next_event_nowait()
                 if ev is CLOSED:
                     break
                 if ev is None:
                     if timeout > 0 and time.time() - t0 >= timeout:
                         break
-                    yield ": ping\n\n"
+                    if time.time() - last_out >= 10.0:
+                        last_out = time.time()
+                        yield ": ping\n\n"
+                    await asyncio.sleep(0.1)
                     continue
+                last_out = time.time()
                 chunk = ""
                 if ev.get("id"):
                     chunk += "id: %s\n" % ev["id"]
                 chunk += "event: %s\n" % ev.get("type", "message")
                 chunk += "data: %s\n\n" % json.dumps(ev, ensure_ascii=False)
+                extra = await run_in_threadpool(_image_event_for_job_update, ev)
+                if extra:
+                    chunk += "event: image.updated\ndata: %s\n\n" % json.dumps(extra, ensure_ascii=False)
                 yield chunk
         finally:
             try:
@@ -315,16 +407,16 @@ async def events(request: Request, last_id: str = Query(""), timeout: float = Qu
 
 
 # ---------- 批量任务 ----------
-@router.get("/batches")
+@router.get("/batches", response_model=BatchEnvelope)
 def get_batch():
     from ...services.batch import batch_snapshot
     return {"batch": batch_snapshot()}
 
 
-@router.post("/projects/{pid}/batches", status_code=202)
+@router.post("/projects/{pid}/batches", status_code=202, response_model=BatchStartResponse)
 def start_batch(pid: str, body: dict | None = Body(default=None)):
     from ...services.batch import batch_start
-    from .projects import _require_project
+    from ..deps import require_project as _require_project
     _require_project(pid)
     data = dict(body) if isinstance(body, dict) else {}
     data["project"] = pid
@@ -338,13 +430,13 @@ def start_batch(pid: str, body: dict | None = Body(default=None)):
     return {"batch": payload.get("batch"), "job_id": payload.get("job_id") or ""}
 
 
-@router.post("/batches/cancel")
+@router.post("/batches/cancel", response_model=BatchEnvelope)
 def cancel_batch():
     from ...services.batch import batch_cancel
     return {"batch": batch_cancel()}
 
 
-@router.post("/batches/{bid}/cancel")
+@router.post("/batches/{bid}/cancel", response_model=BatchEnvelope)
 def cancel_batch_by_id(bid: str):
     from ...services.batch import batch_cancel_by_id
     bid = str(bid or "").strip()

@@ -299,6 +299,7 @@ class JobScheduler:
             if job.get("status") != "running":
                 return False
             changed = False
+            stage_changed = False
             if progress is not None:
                 try:
                     p = int(round(float(progress)))
@@ -312,10 +313,15 @@ class JobScheduler:
             if stage is not None and str(stage) != str(job.get("stage") or ""):
                 job["stage"] = str(stage)
                 changed = True
+                stage_changed = True
             if not changed:
                 return False
-            self._save_job_locked(job)
-            self.hub.publish("job.updated", {"job": public_job(copy.deepcopy(job))}, persist=True)
+            if stage_changed:
+                self._save_job_locked(job)
+                self.hub.publish("job.updated", {"job": public_job(copy.deepcopy(job))}, persist=True)
+            else:
+                # 纯进度 tick：只广播给在线订阅者，不每 tick 写库/写 events 表（避免进度事件双写刷爆事件流）
+                self.hub.publish("job.updated", {"job": public_job(copy.deepcopy(job))}, persist=False)
             return True
 
     def external_update(self, jid: str, progress=None, stage=None) -> bool:
@@ -331,6 +337,7 @@ class JobScheduler:
             if job.get("status") != "running":
                 return False
             changed = False
+            stage_changed = False
             if progress is not None:
                 try:
                     p = max(0, min(99, int(round(float(progress)))))
@@ -342,10 +349,14 @@ class JobScheduler:
             if stage is not None and str(stage) != str(job.get("stage") or ""):
                 job["stage"] = str(stage)
                 changed = True
+                stage_changed = True
             if not changed:
                 return False
-            self._save_job_locked(job)
-            self.hub.publish("job.updated", {"job": public_job(copy.deepcopy(job))}, persist=True)
+            if stage_changed:
+                self._save_job_locked(job)
+                self.hub.publish("job.updated", {"job": public_job(copy.deepcopy(job))}, persist=True)
+            else:
+                self.hub.publish("job.updated", {"job": public_job(copy.deepcopy(job))}, persist=False)
             return True
 
     # ---------- 调度循环 ----------
@@ -427,6 +438,7 @@ class JobScheduler:
 
     def _loop(self) -> None:
         last_err_log = 0.0
+        last_prune = 0.0
         while not self._stop.is_set():
             with self._cond:
                 try:
@@ -442,6 +454,14 @@ class JobScheduler:
                         except Exception:
                             pass
                 self._cond.wait(0.15)
+            now = time.time()
+            if now - last_prune >= 3600.0:
+                last_prune = now
+                try:
+                    from ..adapters.repos import state_repo
+                    state_repo.event_prune()
+                except Exception:
+                    pass
 
     # ---------- 启动 / 恢复 / 停止 ----------
     def recover_stale(self) -> int:
@@ -516,9 +536,10 @@ class JobScheduler:
             job = self._find_job_locked(str(jid or ""))
             return copy.deepcopy(job) if job is not None else None
 
-    def list_jobs(self, active_only: bool = False, limit: int = 100) -> list:
+    def list_jobs(self, active_only: bool = False, limit: int = 100, kind: str = "") -> list:
         merged = {}
-        for kind in self.kinds:
+        only_kind = str(kind or "")
+        for kind in ([only_kind] if only_kind else self.kinds):
             repo = self.repos.get(kind)
             if repo is None:
                 continue
@@ -535,6 +556,8 @@ class JobScheduler:
         for jid, rec in self._running.items():
             merged[jid] = copy.deepcopy(rec["job"])
         out = list(merged.values())
+        if only_kind:
+            out = [j for j in out if str(j.get("kind") or "") == only_kind]
         if active_only:
             out = [j for j in out if j.get("status") in ("queued", "running")]
         out.sort(key=lambda j: (int(j.get("created_at") or 0), str(j.get("id") or "")), reverse=True)

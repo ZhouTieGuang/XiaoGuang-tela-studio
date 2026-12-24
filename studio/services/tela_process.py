@@ -154,6 +154,22 @@ def served_info(cfg: dict, url: str):
     return {"checkpoint": ckpt, "mode": mode, "pid": None, "managed": alive, "inferred": True}
 
 
+def served_mode_error(cfg: dict, url: str, want: str) -> str:
+    """提交任务前的模型准入检查：Tela 未就绪或当前加载的模型类型与目标任务不符时返回中文原因。"""
+    try:
+        info = served_info(cfg, url)
+    except Exception:
+        info = None
+    if not info:
+        return "Tela 服务未就绪，请先启动 tela serve"
+    mode = str(info.get("mode") or "").strip().lower() or mode_for_checkpoint(str(info.get("checkpoint") or ""))
+    want = "image" if want == "image" else "video"
+    if mode != want:
+        return "当前加载的是%s模型，请先切换到%s模型" % ("图片" if mode == "image" else "视频",
+                                                "图片" if want == "image" else "视频")
+    return ""
+
+
 def _kill_external_serve(cfg: dict, url: str, wait: float = 10.0):
     """前端绝对控制：强制结束占用服务端口的 tela 进程（无论由谁拉起），返回被结束的 PID 列表"""
     listen = cfg.get("listen") or "127.0.0.1:8765"

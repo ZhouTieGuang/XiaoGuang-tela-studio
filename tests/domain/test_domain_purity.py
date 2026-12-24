@@ -13,10 +13,10 @@ def _domain_files():
 
 def test_domain_has_modules():
     names = {p.relative_to(DOMAIN_DIR).as_posix() for p in _domain_files()}
-    for required in ("media.py", "fingerprint.py", "project_validate.py", "compose_plan.py",
+    for required in ("media.py", "project_validate.py", "compose_plan.py",
                      "style_cards.py", "assets/normalize.py", "assets/sensitive.py",
                      "text/json_salvage.py", "storyboard/templates.py", "storyboard/normalize.py",
-                     "storyboard/render.py", "storyboard/validate.py", "storyboard/ref_plan.py"):
+                     "storyboard/render.py", "storyboard/validate.py"):
         assert required in names, f"缺少领域模块 {required}"
 
 

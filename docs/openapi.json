@@ -1123,6 +1123,49 @@
         }
       }
     },
+    "/api/v1/projects/{pid}/validate": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Validate Project Api",
+        "description": "项目 JSON 结构校验（只做结构 + 引用存在性，不限制 LLM 内容写法）。",
+        "operationId": "validate_project_api_api_v1_projects__pid__validate_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/projects/{pid}/story/export": {
       "get": {
         "tags": [
@@ -1620,30 +1663,81 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/VideoJobListResponse"
+                }
               }
             }
           }
         }
       },
-      "put": {
+      "post": {
         "tags": [
           "jobs"
         ],
-        "summary": "Put Video Jobs",
-        "operationId": "put_video_jobs_api_v1_video_jobs_put",
+        "summary": "Create Video Job",
+        "operationId": "create_video_job_api_v1_video_jobs_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "additionalProperties": true,
-                "type": "object",
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
                 "title": "Body"
               }
             }
-          },
-          "required": true
+          }
         },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoJobSubmitResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/video-jobs/{jid}/preview": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Get Video Job Preview",
+        "description": "实时预览帧：前端只认统一任务 id，由服务端映射到 Tela 上游任务 id 再取图。",
+        "operationId": "get_video_job_preview_api_v1_video_jobs__jid__preview_get",
+        "parameters": [
+          {
+            "name": "jid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Jid"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1672,7 +1766,7 @@
           "jobs"
         ],
         "summary": "Stream Video Job",
-        "description": "服务端跟踪 Tela 视频任务并转成 SSE（前端仅 1 条长连接，不再逐个轮询 /v1/videos）。",
+        "description": "视频任务进度 SSE。\n\n统一 Job 时代：从调度任务（video.generate）投影成 video.updated 事件（不再轮询 Tela）；\n只有历史遗留的旧任务 id（不在调度器里）才回落到旧的 Tela 直查路径。",
         "operationId": "stream_video_job_api_v1_video_jobs__jid__stream_get",
         "parameters": [
           {
@@ -1731,7 +1825,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ImageJobListResponse"
+                }
               }
             }
           },
@@ -1776,7 +1872,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ImageJobSubmitResponse"
+                }
               }
             }
           },
@@ -1816,7 +1914,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/JobEnvelope"
+                }
               }
             }
           },
@@ -1889,7 +1989,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/JobListResponse"
+                }
               }
             }
           },
@@ -1929,7 +2031,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/JobEnvelope"
+                }
               }
             }
           },
@@ -1969,7 +2073,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/JobEnvelope"
+                }
               }
             }
           },
@@ -2051,7 +2157,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/BatchEnvelope"
+                }
               }
             }
           }
@@ -2099,7 +2207,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/BatchStartResponse"
+                }
               }
             }
           },
@@ -2128,7 +2238,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/BatchEnvelope"
+                }
               }
             }
           }
@@ -2158,7 +2270,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/BatchEnvelope"
+                }
               }
             }
           },
@@ -3127,6 +3241,56 @@
         }
       }
     },
+    "/api/v1/projects/{pid}/compose/srt": {
+      "get": {
+        "tags": [
+          "media"
+        ],
+        "summary": "Compose Srt",
+        "operationId": "compose_srt_api_v1_projects__pid__compose_srt_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "all",
+              "title": "Scope"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/projects/{pid}/compose/poster": {
       "get": {
         "tags": [
@@ -3180,6 +3344,55 @@
   },
   "components": {
     "schemas": {
+      "BatchEnvelope": {
+        "properties": {
+          "batch": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "title": "BatchEnvelope"
+      },
+      "BatchStartResponse": {
+        "properties": {
+          "batch": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "title": "BatchStartResponse"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -3192,6 +3405,128 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "ImageJobListResponse": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Jobs"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "jobs"
+        ],
+        "title": "ImageJobListResponse"
+      },
+      "ImageJobSubmitResponse": {
+        "properties": {
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "job": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Job"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "reused": {
+            "type": "boolean",
+            "title": "Reused",
+            "default": false
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "job"
+        ],
+        "title": "ImageJobSubmitResponse"
+      },
+      "JobEnvelope": {
+        "properties": {
+          "job": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Job"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "job"
+        ],
+        "title": "JobEnvelope"
+      },
+      "JobListResponse": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Jobs"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "stats": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Stats"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "jobs",
+          "total",
+          "stats"
+        ],
+        "title": "JobListResponse"
+      },
+      "ValidationEnvelope": {
+        "properties": {
+          "revision": {
+            "title": "Revision"
+          },
+          "validation": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Validation"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "validation"
+        ],
+        "title": "ValidationEnvelope"
       },
       "ValidationError": {
         "properties": {
@@ -3232,6 +3567,49 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "VideoJobListResponse": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Jobs"
+          },
+          "updated_at": {
+            "type": "integer",
+            "title": "Updated At"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "jobs",
+          "updated_at"
+        ],
+        "title": "VideoJobListResponse"
+      },
+      "VideoJobSubmitResponse": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "job": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Job"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "job_id",
+          "job"
+        ],
+        "title": "VideoJobSubmitResponse"
       }
     }
   }

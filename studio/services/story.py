@@ -358,7 +358,7 @@ def find_asset_in(assets, code):
 def bind_asset_image(cfg: dict, code: str, iid: str, make_picked: bool = True, pid=None):
     """把图片库里的一张图绑到资产（可设为主参考图），need_image 自动改为 existing。"""
     if not any(x.get("id") == iid for x in images_list(cfg)):
-        return False, {"ok": False, "error": "生成记录里没有这张图：%s" % iid}
+        return False, {"ok": False, "code": "image_not_found", "error": "生成记录里没有这张图：%s" % iid}
     target_pid = pid or active_project_id()
 
     def _apply(proj):
@@ -382,7 +382,8 @@ def bind_asset_image(cfg: dict, code: str, iid: str, make_picked: bool = True, p
     try:
         (asset, status_changed, real_pid), _saved = mutate_project(target_pid, _apply)
     except LookupError as exc:
-        return False, {"ok": False, "error": str(exc)}
+        return False, {"ok": False, "code": "asset_not_found", "error": str(exc)}
     except RuntimeError as exc:
-        return False, {"ok": False, "error": str(exc)}
+        # mutate_project 重试耗尽（revision 并发冲突）
+        return False, {"ok": False, "code": "save_conflict", "error": str(exc)}
     return True, {"ok": True, "asset": asset, "status_changed": status_changed, "project": real_pid}

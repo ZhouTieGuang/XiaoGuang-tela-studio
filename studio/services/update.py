@@ -818,6 +818,25 @@ def begin_tela_update(cfg: dict, url: str):
         return 409, {"ok": False, "busy": True,
                      "error": "当前有生成任务在运行（队列 %s / 进行中 %s），等任务结束后再%s"
                               % (h.get("jobs_queued", 0), h.get("jobs_in_progress", 0), "安装" if is_install else "升级")}
+    try:
+        from ..runtime.gpu import GPU_ARBITER
+        gst = GPU_ARBITER.status()
+        if gst.get("busy"):
+            return 409, {"ok": False, "busy": True,
+                         "error": "当前有任务正在使用 GPU（%s），等任务结束后再%s"
+                                  % (gst.get("kind") or gst.get("holder") or "", "安装" if is_install else "升级")}
+    except Exception:
+        pass
+    try:
+        from ..runtime.scheduler import SCHEDULER
+        active_gpu = [j for j in SCHEDULER.list_jobs(active_only=True, limit=200)
+                      if str(j.get("resource") or "").startswith("gpu:")]
+        if active_gpu:
+            return 409, {"ok": False, "busy": True,
+                         "error": "当前有 %d 个 GPU 任务在排队/运行，等任务结束后再%s"
+                                  % (len(active_gpu), "安装" if is_install else "升级")}
+    except Exception:
+        pass
     for _chk in list(BUSY_CHECKERS):
         try:
             _reason = str(_chk() or "")

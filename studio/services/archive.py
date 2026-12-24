@@ -316,10 +316,16 @@ def archive_save_meta(cfg: dict, jid: str, extra) -> None:
     _index_archived(cfg, jid)
 
 
-def archive_fetch(cfg: dict, jid: str, tela_url: str) -> dict:
-    """从 tela content 接口完整拉取成片并原子落盘。"""
+def archive_fetch(cfg: dict, jid: str, tela_url: str, tela_id: str = "") -> dict:
+    """从 tela content 接口完整拉取成片并原子落盘。
+
+    jid 是归档 id（统一 Job 时代即调度任务 id）；tela_id 是上游 Tela 任务 id，
+    不传时按旧行为直接用 jid 去拉（旧任务 / 批量归档）。"""
     if not valid_job_id(jid):
         return {"ok": False, "error": "bad job id"}
+    upstream_id = str(tela_id or "").strip() or jid
+    if not valid_job_id(upstream_id):
+        return {"ok": False, "error": "bad tela id"}
     d = archive_dir(cfg)
     mp4, _, part = _archive_paths(d, jid)
     if os.path.isfile(mp4) and os.path.getsize(mp4) > 0:
@@ -339,7 +345,7 @@ def archive_fetch(cfg: dict, jid: str, tela_url: str) -> dict:
     try:
         parts = urlsplit(tela_url)
         conn = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=600)
-        conn.request("GET", "/v1/videos/%s/content" % jid, headers=_upstream_headers(cfg))
+        conn.request("GET", "/v1/videos/%s/content" % upstream_id, headers=_upstream_headers(cfg))
         resp = conn.getresponse()
         if resp.status != 200:
             body = resp.read(2000).decode("utf-8", "replace")
@@ -377,7 +383,7 @@ def archive_fetch(cfg: dict, jid: str, tela_url: str) -> dict:
             ARCHIVING.discard(jid)
 
 
-def archive_start(cfg: dict, jid: str, tela_url: str, meta=None) -> dict:
+def archive_start(cfg: dict, jid: str, tela_url: str, meta=None, tela_id: str = "", owner=None) -> dict:
     if not valid_job_id(jid):
         return {"ok": False, "error": "bad job id"}
     d = archive_dir(cfg)
@@ -391,7 +397,7 @@ def archive_start(cfg: dict, jid: str, tela_url: str, meta=None) -> dict:
         jpg = archive_poster_path(d, jid)
         if not (os.path.isfile(jpg) and os.path.getsize(jpg) > 0):
             archive_poster_gen(cfg, jid)
-        auto_bind_archived_shot(cfg, jid)
+        auto_bind_archived_shot(cfg, jid, owner=owner)
         try:
             from ..runtime.events import HUB as _HUB
             _HUB.publish("media.created", {"kind": "video", "id": jid, "project_id": ""})
@@ -400,14 +406,14 @@ def archive_start(cfg: dict, jid: str, tela_url: str, meta=None) -> dict:
         return {"ok": True, "already": True}
 
     def run():
-        r = archive_fetch(cfg, jid, tela_url)
+        r = archive_fetch(cfg, jid, tela_url, tela_id=tela_id)
         if r.get("ok"):
             if meta:
                 try:
                     archive_save_meta(cfg, jid, meta)
                 except OSError:
                     pass
-            auto_bind_archived_shot(cfg, jid)
+            auto_bind_archived_shot(cfg, jid, owner=owner)
             log("  [archive] %s 已归档（%.1f MB）" % (jid, r.get("size", 0) / 1048576))
             try:
                 from ..runtime.events import HUB as _HUB
@@ -441,6 +447,12 @@ def archive_watcher(cfg: dict, tela_url: str):
                             jid = item.get("id")
                             if not jid or not valid_job_id(jid):
                                 continue
+                            try:
+                                from .video_gen import tela_id_managed
+                                if tela_id_managed(jid):
+                                    continue  # 统一 Job 的 video.generate 自己归档，看门狗不重复落一份
+                            except Exception:
+                                pass
                             d = archive_dir(cfg)
                             mp4, _, _ = _archive_paths(d, jid)
                             jpg = archive_poster_path(d, jid)
@@ -458,9 +470,9 @@ def bind_shot_media(cfg: dict, shot: str, vid: str, make_picked: bool = True, pi
     shot = str(shot or "").strip().upper()
     vid = str(vid or "").strip()
     if not shot or not vid:
-        return False, {"ok": False, "error": "shot 和 vid 必填"}
+        return False, {"ok": False, "code": "bad_request", "error": "shot 和 vid 必填"}
     if not any(x.get("id") == vid for x in archive_list(cfg)):
-        return False, {"ok": False, "error": "归档里没有这条视频：%s" % vid}
+        return False, {"ok": False, "code": "archive_not_found", "error": "归档里没有这条视频：%s" % vid}
     target_pid = pid or active_project_id()
     cur_msg = (load_story_project(target_pid).get("shot_media") or {}).get(shot)
     if isinstance(cur_msg, dict) and isinstance(cur_msg.get("videos"), list) and vid in cur_msg["videos"]:
@@ -497,7 +509,7 @@ def bind_shot_media(cfg: dict, shot: str, vid: str, make_picked: bool = True, pi
     try:
         item, _saved = mutate_project(target_pid, _apply)
     except RuntimeError as exc:
-        return False, {"ok": False, "error": str(exc)}
+        return False, {"ok": False, "code": "save_conflict", "error": str(exc)}
     try:
         jobs_patch_locked(vid, {"archived": True, "bound": True})
     except OSError:
@@ -505,25 +517,30 @@ def bind_shot_media(cfg: dict, shot: str, vid: str, make_picked: bool = True, pi
     return True, {"ok": True, "shot": shot, "media": item}
 
 
-def auto_bind_archived_shot(cfg: dict, jid: str) -> None:
+def auto_bind_archived_shot(cfg: dict, jid: str, owner=None) -> bool:
     """视频归档完成后，若这条任务带 owner（属于某镜头），自动回填为该镜成片（页面关着也能完成）。
 
     只处理尚未处理过的任务，且必须带 project，避免历史任务/旧项目任务被回填到当前项目。
+    owner 由统一 Job 的 worker 显式传入（payload 里有 owner）；不传时回落到旧 jobs 记录。
+    返回是否已回填（或此前已处理）。
     """
     try:
-        job = None
-        for j in jobs_load().get("jobs") or []:
-            if isinstance(j, dict) and j.get("id") == jid:
-                job = j
-                break
-        if not job or job.get("bound"):
-            return
-        owner = job.get("owner") if isinstance(job.get("owner"), dict) else {}
+        if owner is None:
+            job = None
+            for j in jobs_load().get("jobs") or []:
+                if isinstance(j, dict) and j.get("id") == jid:
+                    job = j
+                    break
+            if not job or job.get("bound"):
+                return False
+            owner = job.get("owner") if isinstance(job.get("owner"), dict) else {}
+        if not isinstance(owner, dict):
+            return False
         if owner.get("type") != "shot" or not owner.get("shot"):
-            return
+            return False
         pid = str(owner.get("project") or "").strip()
         if not pid:
-            return
+            return False
         ok, payload = bind_shot_media(cfg, owner.get("shot"), jid, True, pid)
         if ok:
             if not (payload or {}).get("already"):
@@ -532,5 +549,7 @@ def auto_bind_archived_shot(cfg: dict, jid: str) -> None:
                 jobs_patch_locked(jid, {"archived": True, "bound": True})
             except OSError:
                 pass
+            return True
     except Exception:
         pass
+    return False

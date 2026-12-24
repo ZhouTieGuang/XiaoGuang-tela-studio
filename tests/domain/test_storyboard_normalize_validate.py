@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 from studio.domain.storyboard import normalize as N
-from studio.domain.storyboard import ref_plan, render, templates
+from studio.domain.storyboard import render, templates
 from studio.domain.storyboard import validate as V
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -112,54 +112,6 @@ def test_validator_cli_thin_wrapper(tmp_path):
                         encoding="utf-8", errors="replace", timeout=60)
     assert r2.returncode == 1
     assert "ERRORS" in r2.stdout
-
-
-def test_ref_plan_core():
-    project = {
-        "speakers": [{"id": "S1", "name": "刘备"}, {"id": "S2", "name": "关羽"}, {"id": "S3", "name": "张飞"}],
-        "assets": {
-            "characters": [{"code": "C01", "name": "刘备"}, {"code": "C02", "name": "关羽"}, {"code": "C03", "name": "张飞"}],
-            "props": [{"code": "P01", "name": "青龙偃月刀"}],
-            "scenes": [{"code": "SC01", "name": "酒肆大堂"}],
-        },
-    }
-    shot = {
-        "id": "SH02",
-        "refs": [{"slot": 1, "asset": "SC01", "reuse": True}, {"slot": 2, "asset": "C01", "reuse": True},
-                 {"slot": 3, "type": "prev_tail", "from_shot": "SH01", "asset": "TAIL_SH01"}],
-        "dialogue": [{"speaker": "S2", "text": "大哥"}],
-        "prompt": "张飞立于案侧，青龙偃月刀横在桌边",
-    }
-    cast = ref_plan.resolve_shot_cast(shot, project)
-    assert [(c["code"], c["source"]) for c in cast] == [("C01", "refs"), ("C02", "dialogue"), ("C03", "text")]
-    plan = ref_plan.plan_ref_slots(shot, project)
-    assert plan["warnings"] == []
-    assert [r.get("asset") for r in plan["refs"]] == ["SC01", "C01", "C02", "C03", "P01", "TAIL_SH01"]
-    assert [r["slot"] for r in plan["refs"]] == [1, 2, 3, 4, 5, 6]
-    assert plan["refs"][0]["reuse"] is True and plan["refs"][4]["reuse"] is False
-    assert plan["refs"][-1]["type"] == "prev_tail" and plan["refs"][-1]["from_shot"] == "SH01"
-
-
-def test_ref_plan_scene_fallback_and_truncation():
-    chars = [{"code": "C%02d" % i, "name": "角色%d" % i} for i in range(1, 13)]
-    project = {"speakers": [], "assets": {"characters": chars, "props": [],
-                                          "scenes": [{"code": "SC01", "name": "大殿"}]}}
-    shot = {"id": "SH01", "refs": [{"slot": 1, "asset": "C01"}],
-            "prompt": "大殿之中，" + "、".join(c["name"] for c in chars) + " 都在场"}
-    plan = ref_plan.plan_ref_slots(shot, project, max_refs=4)
-    assert plan["refs"][0]["asset"] == "SC01"
-    assert len(plan["refs"]) == 4
-    assert all(r["slot"] == i + 1 for i, r in enumerate(plan["refs"]))
-    assert plan["warnings"], "超过上限应给出 warning"
-
-    full = ref_plan.plan_ref_slots(shot, project)
-    assert len(full["refs"]) == 9
-    assert full["refs"][0]["asset"] == "SC01"
-
-    bp = ref_plan.build_ref_plan({"scenes": [{"id": "S01", "shots": [shot]}, {"id": "S02", "shots": []}]})
-    assert [s["id"] for s in bp["shots"]] == ["SH01"]
-    assert ref_plan.build_ref_plan({"scenes": [{"id": "S01", "shots": [shot]}, {"id": "S02", "shots": []}]},
-                                   "S02")["shots"] == []
 
 
 def _bind_fixture():

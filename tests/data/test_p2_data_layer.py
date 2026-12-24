@@ -211,19 +211,21 @@ def test_jobs_repo_sqlite_persist_merge_and_patch(env):
     assert tail[-1]["payload"]["id"] == "job_new"
 
 
-def test_image_jobs_recover_running_after_restart(env):
+def test_image_jobs_projected_from_scheduler_only(env):
     from studio.adapters.repos.job_repo import IMAGE_JOBS
     from studio.services import image_gen
 
-    old_loaded, old_jobs = image_gen.GEN_JOBS_CACHE["loaded"], list(image_gen.GEN_JOBS_CACHE["jobs"])
-    try:
-        IMAGE_JOBS.replace_all([{"id": "gi_run", "kind": "image", "status": "running", "progress": 30}])
-        image_gen.GEN_JOBS_CACHE["loaded"] = False
-        image_gen.GEN_JOBS_CACHE["jobs"] = []
-        jobs = image_gen.gen_jobs_public()
-        assert jobs[0]["id"] == "gi_run" and jobs[0]["status"] == "failed"
-        assert "重启" in jobs[0]["error"]
-        assert IMAGE_JOBS.get("gi_run")["status"] == "failed"
-    finally:
-        image_gen.GEN_JOBS_CACHE["loaded"] = old_loaded
-        image_gen.GEN_JOBS_CACHE["jobs"] = old_jobs
+    # 统一 Job 后列表只看调度器（kind=image.generate）：legacy gen_jobs 表里的历史行不再作为任务来源
+    IMAGE_JOBS.replace_all([{"id": "gi_run", "kind": "image", "status": "running", "progress": 30}])
+    assert all(j.get("id") != "gi_run" for j in image_gen.gen_jobs_public())
+    # 服务重启被中断的调度任务 → 投影为 failed 且带明确提示
+    job = {"id": "job_restart", "kind": "image.generate", "status": "interrupted", "progress": 30,
+           "payload": {"legacy_id": "gi_x", "owner": {"type": "gen"}, "prompt": "p",
+                       "size": "1024x1024", "provider": "tela", "model": "m"}}
+    pub = image_gen.image_job_public(job)
+    assert pub["id"] == "gi_x" and pub["status"] == "failed" and "重启" in pub["error"]
+    # 成功任务投影为 done + result 透传
+    ok = dict(job, status="succeeded", progress=100, result={"iid": "img_1", "elapsed": 12.3, "bound": {"ok": True}})
+    pub_ok = image_gen.image_job_public(ok)
+    assert pub_ok["status"] == "done" and pub_ok["progress"] == 100 and pub_ok["elapsed"] == 12.3
+    assert pub_ok["result"]["iid"] == "img_1"

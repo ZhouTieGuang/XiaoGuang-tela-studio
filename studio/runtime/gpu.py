@@ -28,6 +28,19 @@ class ConfirmationRequired(Exception):
         self.queued_ahead = int(queued_ahead or 0)
 
 
+class GpuBusy(RuntimeError):
+    """非阻塞抢占 GPU 租约失败：当前有任务（或另一个独占操作）持有 GPU。"""
+
+    def __init__(self, status: dict | None = None):
+        st = status if isinstance(status, dict) else {}
+        self.holder = str(st.get("holder") or "")
+        self.kind = str(st.get("kind") or "")
+        super().__init__("GPU 正被占用：%s" % (self.kind or self.holder or "busy"))
+
+    def to_dict(self) -> dict:
+        return {"code": "gpu_busy", "message": str(self), "holder": self.holder, "kind": self.kind}
+
+
 class GpuArbiter:
     def __init__(self, hub=None):
         self._hub = hub or HUB
@@ -75,15 +88,42 @@ class GpuArbiter:
         try:
             yield {"kind": kind, "holder": holder_id}
         finally:
-            with self._cond:
-                if self._holder == holder_id:
-                    self._holder = ""
-                    self._holder_name = ""
-                    self._kind = ""
-                    self._cond.notify_all()
-            self._hub.publish("runtime.changed", {
-                "phase": "idle", "kind": kind, "holder": holder_id,
-            }, persist=True)
+            self._release(holder_id, kind)
+
+    def _release(self, holder_id: str, kind: str) -> None:
+        with self._cond:
+            if self._holder == holder_id:
+                self._holder = ""
+                self._holder_name = ""
+                self._kind = ""
+                self._cond.notify_all()
+        self._hub.publish("runtime.changed", {
+            "phase": "idle", "kind": kind, "holder": holder_id,
+        }, persist=True)
+
+    @contextmanager
+    def try_lease(self, kind: str, holder: str = ""):
+        """非阻塞抢占租约：GPU 已被占用时立刻抛 GpuBusy（用于切换模型、重启服务等独占操作）。"""
+        holder_id = str(holder or "") or ("lease-" + uuid.uuid4().hex[:8])
+        kind = str(kind or "gpu")
+        with self._cond:
+            if self._holder and self._holder != holder_id:
+                raise GpuBusy(self.status())
+            self._holder = holder_id
+            self._holder_name = holder_id
+            self._kind = kind
+            self._acquired_count += 1
+        self._hub.publish("runtime.changed", {
+            "phase": "ready", "kind": kind, "holder": holder_id, "waited_s": 0.0,
+        }, persist=True)
+        try:
+            yield {"kind": kind, "holder": holder_id}
+        finally:
+            self._release(holder_id, kind)
+
+    def is_busy(self) -> bool:
+        with self._cond:
+            return bool(self._holder)
 
     def status(self) -> dict:
         with self._cond:
