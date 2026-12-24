@@ -715,8 +715,7 @@ def batch_start(cfg: dict, tela_url: str, body: dict) -> tuple:
                 ensure_batch_workers()
                 sj = _SCHEDULER.submit(
                     "batch.asset_image",
-                    payload={"project": pid, "tela_url": tela_url, "kind": kind,
-                             "cfg": json.loads(json.dumps(cfg))},
+                    payload={"project": pid, "tela_url": tela_url, "kind": kind},
                     resource="cpu:batch", priority=5, idempotency_key="batch:asset_image")
                 job_id = str(sj.get("id") or "")
             except Exception:
@@ -761,8 +760,7 @@ def batch_start(cfg: dict, tela_url: str, body: dict) -> tuple:
             ensure_batch_workers()
             sj = _SCHEDULER.submit(
                 "batch.shot_video",
-                payload={"project": pid, "tela_url": tela_url, "kind": kind,
-                         "cfg": json.loads(json.dumps(cfg))},
+                payload={"project": pid, "tela_url": tela_url, "kind": kind},
                 resource="cpu:batch", priority=5, idempotency_key="batch:shot_video")
             job_id = str(sj.get("id") or "")
         except Exception:

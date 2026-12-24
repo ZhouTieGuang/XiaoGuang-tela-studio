@@ -18,6 +18,7 @@ from urllib.parse import urlsplit, urlencode
 
 from ..adapters.repos.job_repo import IMAGE_JOBS
 from ..core import paths as _paths
+from ..core.config import job_cfg_snapshot
 from ..runtime.events import HUB as _EVENT_HUB
 from ..runtime.scheduler import JobCancelled, SCHEDULER
 from ..core.constants import COMFY_DEFAULTS, IMAGE_MODEL_FILE
@@ -670,7 +671,7 @@ def gen_image_submit(cfg: dict, tela_url: str, body: dict) -> tuple:
         _gen_jobs_write()
     if refs_data and provider == "tela":
         GEN_JOB_REFS[jid] = refs_data
-    cfg_snap = json.loads(json.dumps(cfg))
+    cfg_snap = job_cfg_snapshot(cfg)
     # P3：统一走 JobScheduler（image.generate，GPU 车道 + GpuArbiter 租约 + SSE job.updated）；
     # 调度器不可用（例如单元测试直接调用未启动调度器）时退回旧后台线程，任务不丢。
     try:

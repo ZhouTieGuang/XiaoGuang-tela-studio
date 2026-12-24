@@ -207,6 +207,19 @@ def storyboard_stream_events(cfg: dict, pid: str, scene_id: str, data: dict | No
             scene = sc
             break
 
+    def _asset_codes(assets_doc):
+        out = {}
+        if isinstance(assets_doc, dict):
+            for g in ("characters", "props", "scenes"):
+                out[g] = {str(a.get("code") or "").upper()
+                          for a in (assets_doc.get(g) or []) if isinstance(a, dict)}
+        return out
+
+    # 生成开始时的基线：save_scene 只落盘「本轮新增」的资产/说话人（见下）
+    init_asset_codes = _asset_codes(proj.get("assets"))
+    init_speaker_ids = {str(s.get("id") or "").upper()
+                        for s in (proj.get("speakers") or []) if isinstance(s, dict)}
+
     def save_scene(shots, validation):
         p2 = load_story_project(pid)
         for sc in p2.get("scenes") or []:
@@ -215,12 +228,35 @@ def storyboard_stream_events(cfg: dict, pid: str, scene_id: str, data: dict | No
                 sc["validation"] = validation
                 sc["generated"] = True
                 break
-        # build_scene_storyboard 在内存 proj 上合并了新资产/说话人，一并落盘
-        if isinstance(proj.get("assets"), dict) and any(
-                (proj["assets"].get(g) or []) for g in ("characters", "props", "scenes")):
-            p2["assets"] = proj["assets"]
-        if proj.get("speakers"):
-            p2["speakers"] = proj["speakers"]
+        # 只把本轮生成新增的资产/说话人按 code/id 合并进最新文档。
+        # 不能用生成开始时的整份快照覆盖：LLM 生成期间用户可能已绑图、改提示词或新增资产，
+        # 整份覆盖会把那些修改静默丢掉，而且这里用的是最新 revision，CAS 也拦不住。
+        cur_assets = proj.get("assets") if isinstance(proj.get("assets"), dict) else {}
+        dst_assets = p2.get("assets") if isinstance(p2.get("assets"), dict) else {}
+        p2["assets"] = dst_assets
+        for g in ("characters", "props", "scenes"):
+            src_list = cur_assets.get(g) if isinstance(cur_assets.get(g), list) else []
+            dst_list = dst_assets.get(g) if isinstance(dst_assets.get(g), list) else []
+            have = {str(a.get("code") or "").upper() for a in dst_list if isinstance(a, dict)}
+            for a in src_list:
+                if not isinstance(a, dict):
+                    continue
+                code = str(a.get("code") or "").upper()
+                if code and code not in init_asset_codes.get(g, set()) and code not in have:
+                    dst_list.append(a)
+                    have.add(code)
+            dst_assets[g] = dst_list
+        cur_spk = proj.get("speakers") if isinstance(proj.get("speakers"), list) else []
+        dst_spk = p2.get("speakers") if isinstance(p2.get("speakers"), list) else []
+        have_spk = {str(s.get("id") or "").upper() for s in dst_spk if isinstance(s, dict)}
+        for s in cur_spk:
+            if not isinstance(s, dict):
+                continue
+            sid = str(s.get("id") or "").upper()
+            if sid and sid not in init_speaker_ids and sid not in have_spk:
+                dst_spk.append(s)
+                have_spk.add(sid)
+        p2["speakers"] = dst_spk
         return save_story_project(p2, pid)
 
     try:

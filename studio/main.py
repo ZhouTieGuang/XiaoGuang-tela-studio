@@ -221,6 +221,17 @@ def main():
                 srv.should_exit = True
             except Exception:
                 pass
+        # 有序退出：停调度循环、关闭 SSE 订阅，避免任务状态/连接只停在内存里
+        try:
+            from .runtime.scheduler import SCHEDULER
+            SCHEDULER.stop()
+        except Exception:
+            pass
+        try:
+            from .runtime.events import HUB
+            HUB.close_all()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

@@ -153,14 +153,14 @@ def create_image_job(body: dict | None = Body(default=None)):
 
 @router.post("/image-jobs/{jid}/cancel")
 def cancel_image_job(jid: str):
-    from ...runtime.scheduler import SCHEDULER
+    from ...runtime.scheduler import SCHEDULER, public_job
     from ...services.image_gen import cancel_legacy_job
     jid = str(jid or "").strip()
     for j in SCHEDULER.list_jobs(active_only=True, limit=1000):
         if str(j.get("legacy_id") or "") == jid or str(j.get("id") or "") == jid:
             job = SCHEDULER.cancel(str(j.get("id") or ""))
             cancel_legacy_job(jid)
-            return {"job": job or j}
+            return {"job": public_job(job or j)}
     raise ApiError(404, "job_not_found", "没有运行中的生图任务：%s" % jid)
 
 
@@ -179,11 +179,11 @@ def _is_active(j: dict) -> bool:
 
 
 def _merged_jobs(active_only: bool = False, kind: str = "", status: str = "", limit: int = 100) -> list:
-    from ...runtime.scheduler import SCHEDULER
+    from ...runtime.scheduler import SCHEDULER, public_job
     out = {}
     try:
         for j in SCHEDULER.list_jobs(active_only=active_only, limit=1000):
-            item = dict(j)
+            item = public_job(j)
             item.setdefault("source", "scheduler")
             out[str(item.get("id"))] = item
     except Exception:
@@ -229,11 +229,11 @@ def list_jobs(active: bool = Query(False), kind: str = Query(""), status: str = 
 
 @router.get("/jobs/{jid}")
 def get_job(jid: str):
-    from ...runtime.scheduler import SCHEDULER
+    from ...runtime.scheduler import SCHEDULER, public_job
     jid = str(jid or "").strip()
     job = SCHEDULER.get_job(jid)
     if job is not None:
-        job = dict(job)
+        job = public_job(dict(job))
         job.setdefault("source", "scheduler")
         return {"job": job}
     for j in _video_jobs():
@@ -244,13 +244,13 @@ def get_job(jid: str):
     # 兼容：用旧 image job id 查调度器里对应的任务
     for j in SCHEDULER.list_jobs(limit=1000):
         if str(j.get("legacy_id") or "") == jid:
-            return {"job": j}
+            return {"job": public_job(j)}
     raise ApiError(404, "job_not_found", "任务不存在：%s" % jid)
 
 
 @router.post("/jobs/{jid}/cancel")
 def cancel_job(jid: str):
-    from ...runtime.scheduler import SCHEDULER
+    from ...runtime.scheduler import SCHEDULER, public_job
     jid = str(jid or "").strip()
     job = SCHEDULER.cancel(jid)
     if job is None:
@@ -267,7 +267,7 @@ def cancel_job(jid: str):
                                    "交互式视频任务由 Tela 直接管理，当前暂不支持取消")
                 raise ApiError(404, "job_not_active", "任务已结束，无法取消")
         raise ApiError(404, "job_not_found", "任务不存在：%s" % jid)
-    return {"job": job}
+    return {"job": public_job(job)}
 
 
 # ---------- 事件流 /api/v1/events（SSE，支持 Last-Event-ID 回放） ----------

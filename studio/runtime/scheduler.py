@@ -95,6 +95,13 @@ def _error_payload(exc: Exception) -> dict:
     return {"code": exc.__class__.__name__, "message": str(exc)}
 
 
+def public_job(job):
+    """对外可见的任务视图：剔除 payload（运行参数快照，历史版本可能带配置密钥）。"""
+    if not isinstance(job, dict):
+        return None
+    return {k: v for k, v in job.items() if k != "payload"}
+
+
 class JobContext:
     """传给 worker 的上下文：查取消 + 汇报进度/阶段。"""
 
@@ -240,7 +247,7 @@ class JobScheduler:
                 job["legacy_id"] = str(legacy_id)
             self._queue[job["id"]] = job
             self._save_job_locked(job)
-            self.hub.publish("job.updated", {"job": copy.deepcopy(job)}, persist=True)
+            self.hub.publish("job.updated", {"job": public_job(copy.deepcopy(job))}, persist=True)
             self._cond.notify_all()
             return copy.deepcopy(job)
 
@@ -277,7 +284,7 @@ class JobScheduler:
             job["result"] = None
             job["finished_at"] = int(time.time())
             self._save_job_locked(job)
-            self.hub.publish("job.updated", {"job": copy.deepcopy(job)}, persist=True)
+            self.hub.publish("job.updated", {"job": public_job(copy.deepcopy(job))}, persist=True)
             self._cond.notify_all()
         if callable(hook):
             try:
@@ -308,7 +315,7 @@ class JobScheduler:
             if not changed:
                 return False
             self._save_job_locked(job)
-            self.hub.publish("job.updated", {"job": copy.deepcopy(job)}, persist=True)
+            self.hub.publish("job.updated", {"job": public_job(copy.deepcopy(job))}, persist=True)
             return True
 
     def external_update(self, jid: str, progress=None, stage=None) -> bool:
@@ -338,7 +345,7 @@ class JobScheduler:
             if not changed:
                 return False
             self._save_job_locked(job)
-            self.hub.publish("job.updated", {"job": copy.deepcopy(job)}, persist=True)
+            self.hub.publish("job.updated", {"job": public_job(copy.deepcopy(job))}, persist=True)
             return True
 
     # ---------- 调度循环 ----------
@@ -372,7 +379,7 @@ class JobScheduler:
                    "on_cancel": spec.get("on_cancel"), "thread": None}
             self._running[jid] = rec
             lane_used[lane] = lane_used.get(lane, 0) + 1
-            self.hub.publish("job.updated", {"job": copy.deepcopy(job)}, persist=True)
+            self.hub.publish("job.updated", {"job": public_job(copy.deepcopy(job))}, persist=True)
             t = threading.Thread(target=self._run_worker, args=(job, spec["fn"], ctx),
                                  name="job-%s" % jid[-8:], daemon=True)
             rec["thread"] = t
@@ -413,19 +420,27 @@ class JobScheduler:
                 job["result"] = result if isinstance(result, dict) else ({"value": result} if result is not None else None)
             job["finished_at"] = int(time.time())
             self._save_job_locked(job)
-            self.hub.publish("job.updated", {"job": copy.deepcopy(job)}, persist=True)
+            self.hub.publish("job.updated", {"job": public_job(copy.deepcopy(job))}, persist=True)
             if rec and rec.get("thread") is threading.current_thread():
                 pass
             self._cond.notify_all()
 
     def _loop(self) -> None:
+        last_err_log = 0.0
         while not self._stop.is_set():
             with self._cond:
                 try:
                     self._flush_dirty_locked()
                     self._dispatch_locked()
                 except Exception:
-                    pass
+                    # 不能静默吞异常：调度循环一旦持续抛错（脏任务、DB 异常），所有任务都会停摆
+                    now = time.time()
+                    if now - last_err_log >= 5.0:
+                        last_err_log = now
+                        try:
+                            traceback.print_exc()
+                        except Exception:
+                            pass
                 self._cond.wait(0.15)
 
     # ---------- 启动 / 恢复 / 停止 ----------
@@ -452,7 +467,7 @@ class JobScheduler:
                     repo.upsert(job)
                 except Exception:
                     pass
-                self.hub.publish("job.updated", {"job": copy.deepcopy(job)}, persist=True)
+                self.hub.publish("job.updated", {"job": public_job(copy.deepcopy(job))}, persist=True)
                 count += 1
         return count
 

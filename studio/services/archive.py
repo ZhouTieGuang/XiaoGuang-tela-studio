@@ -114,6 +114,35 @@ def _spawn_poster(cfg: dict, jid: str):
     threading.Thread(target=archive_poster_gen, args=(cfg, jid), daemon=True).start()
 
 
+def archive_delete(cfg: dict, aid: str):
+    """删除归档成片；被任何项目引用（镜头 videos/picked）时拒绝。
+
+    返回 (ok, code, message)，code ∈ ok / not_found / in_use。
+    与图片删除一致：先查引用，再删文件并登记 media.deleted_at。
+    """
+    aid = str(aid or "").strip()
+    if not valid_job_id(aid):
+        return False, "not_found", "归档不存在：%s" % aid
+    d = archive_dir(cfg)
+    mp4, jp, _poster = _archive_paths(d, aid)
+    jpg = archive_poster_path(d, aid)
+    if not any(os.path.isfile(f) for f in (mp4, jp, jpg)):
+        return False, "not_found", "归档不存在：%s" % aid
+    refs = media_repo.referencing_projects(aid)
+    if refs:
+        return False, "in_use", "成片仍被项目引用（%s），请先在项目里取消绑定再删除" % "、".join(refs)
+    for f in (mp4, jp, jpg, jpg + ".tmp.jpg"):
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+    try:
+        media_repo.mark_deleted(aid)
+    except Exception:
+        pass
+    return True, "ok", ""
+
+
 def tail_frame_image(cfg: dict, vid: str, label: str = "") -> str:
     """把归档视频的最后一帧抽成图片库条目（iid=tail_<vid>），供 prev_tail 参考预填使用。
     返回图片库 iid；视频不存在、无 ffmpeg 或抽帧失败时返回空串。"""

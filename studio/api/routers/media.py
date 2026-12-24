@@ -139,15 +139,10 @@ def archive_start(aid: str, body: dict | None = Body(default=None)):
 
 @router.delete("/archive/{aid}")
 def archive_delete(aid: str):
-    from ...services.archive import archive_poster_path, archive_dir
-    cfg = context.cfg()
-    mp4, jp, _poster = _archive_paths(cfg, aid)
-    jpg = archive_poster_path(archive_dir(cfg), aid)
-    for f in (mp4, jp, jpg, jpg + ".tmp.jpg"):
-        try:
-            os.remove(f)
-        except OSError:
-            pass
+    from ...services.archive import archive_delete as _delete
+    ok, code, msg = _delete(context.cfg(), str(aid or "").strip())
+    if not ok:
+        raise ApiError(409 if code == "in_use" else 404, code, msg)
     return {"ok": True, "id": aid}
 
 
@@ -275,10 +270,11 @@ def submit_compose(pid: str, body: dict | None = Body(default=None), scope: str 
                    "title": x.get("title") or "", "frames": x.get("frames") or 0} for x in plan],
     }
     try:
+        from ...core.config import job_cfg_snapshot
         _runtime_workers.ensure_registered()
         sj = SCHEDULER.submit(
             "compose.run",
-            payload={"project": pid, "scope": sc, "cfg": __import__("json").loads(__import__("json").dumps(cfg))},
+            payload={"project": pid, "scope": sc, "cfg": job_cfg_snapshot(cfg)},
             resource="cpu:ffmpeg", priority=10,
             idempotency_key="compose:%s:%s" % (pid, sc))
         st["job_id"] = str(sj.get("id") or "")

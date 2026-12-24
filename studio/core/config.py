@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import time
@@ -217,6 +218,24 @@ def active_serve_params(cfg: dict):
     ckpt = str(m.get("checkpoint") or "").strip()
     extras = str(m.get("extra_args") or "").strip()
     return mode, ckpt, extras
+
+
+#: 可进入持久化任务 payload 的配置白名单（运行时/媒体/合成 worker 实际读取的键）。
+#: 明确不含 api_key / lan_token / llm（LLM 密钥只在请求进程内使用，绝不落任务表、进事件流）。
+JOB_CFG_KEYS = (
+    "paths", "models", "checkpoint", "extra_args", "active_mode",
+    "image_provider", "comfyui", "output_dir", "archive_dir", "audio_soft", "tela_exe",
+)
+
+
+def job_cfg_snapshot(cfg: dict) -> dict:
+    """给 JobScheduler payload 用的配置快照：只拷贝白名单键，深拷贝且剔除密钥。"""
+    src = cfg if isinstance(cfg, dict) else {}
+    snap = {}
+    for k in JOB_CFG_KEYS:
+        if k in src:
+            snap[k] = copy.deepcopy(src[k])
+    return snap
 
 
 def _read_serve_state() -> dict:
