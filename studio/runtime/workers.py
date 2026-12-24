@@ -29,7 +29,7 @@ def _image_worker(job: dict, ctx):
             err = served_mode_error(cfg, tela_url, "image")
             if err:
                 raise JobError(err, code="runtime_not_ready" if "未就绪" in err else "model_mismatch")
-        return image_gen._gen_image_worker(payload, cfg, tela_url, sched_ctx=ctx, raise_on_error=True)
+        return image_gen.gen_image_worker(payload, cfg, tela_url, sched_ctx=ctx, raise_on_error=True)
 
 
 def _video_worker(job: dict, ctx):
@@ -54,7 +54,7 @@ def _image_cancel_hook(job: dict) -> None:
     lid = str((job.get("payload") or {}).get("legacy_id") or "")
     if lid:
         try:
-            with image_gen._GEN_REFS_LOCK:
+            with image_gen.GEN_REFS_LOCK:
                 image_gen.GEN_JOB_REFS.pop(lid, None)
         except Exception:
             pass

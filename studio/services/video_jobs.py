@@ -8,8 +8,8 @@ import threading
 import time
 
 from ..core.runtime import valid_job_id
-from .archive import _archive_paths, archive_dir, archive_start
-from .image_gen import _tela_http_json
+from .archive import archive_paths, archive_dir, archive_start
+from .image_gen import tela_http_json
 from .jobs_store import JOBS_IO_LOCK, jobs_load, jobs_save
 from .tela_process import tela_health
 
@@ -19,7 +19,7 @@ JOBS_RECONCILE_STATE = {"at": 0.0, "repaired": False}
 
 def _archive_elapsed(arch_dir: str, jid: str):
     """从归档 sidecar 读取真实生成耗时（秒）；无归档/无有效值返回 None。"""
-    mp4, jp, _part = _archive_paths(arch_dir, jid)
+    mp4, jp, _part = archive_paths(arch_dir, jid)
     if not (os.path.isfile(mp4) and os.path.getsize(mp4) > 0):
         return None
     meta = {}
@@ -50,7 +50,7 @@ def _repair_archived_jobs(arch_dir: str, jobs: list) -> int:
         jid = str(j.get("id") or "")
         if not valid_job_id(jid):
             continue
-        mp4, _jp, _part = _archive_paths(arch_dir, jid)
+        mp4, _jp, _part = archive_paths(arch_dir, jid)
         if not (os.path.isfile(mp4) and os.path.getsize(mp4) > 0):
             continue
         dirty = False
@@ -112,11 +112,11 @@ def reconcile_video_jobs(cfg: dict, tela_url: str, force: bool = False) -> int:
                 if not valid_job_id(jid):
                     continue
                 try:
-                    st, raw = _tela_http_json(tela_url, "GET", "/v1/videos/" + jid, None, None, timeout=5)
+                    st, raw = tela_http_json(tela_url, "GET", "/v1/videos/" + jid, None, None, timeout=5)
                 except Exception:
                     continue
                 if st == 404:
-                    mp4, _meta, _part = _archive_paths(arch_dir, jid)
+                    mp4, _meta, _part = archive_paths(arch_dir, jid)
                     if os.path.isfile(mp4) and os.path.getsize(mp4) > 0:
                         j["status"] = "completed"
                         j["progress"] = 100
@@ -157,7 +157,7 @@ def reconcile_video_jobs(cfg: dict, tela_url: str, force: bool = False) -> int:
                     j["status"] = "completed"
                     j["progress"] = 100
                     j["error"] = None
-                    mp4, _meta, _part = _archive_paths(arch_dir, jid)
+                    mp4, _meta, _part = archive_paths(arch_dir, jid)
                     if os.path.isfile(mp4) and os.path.getsize(mp4) > 0:
                         j["archived"] = True
                         real = _archive_elapsed(arch_dir, jid)

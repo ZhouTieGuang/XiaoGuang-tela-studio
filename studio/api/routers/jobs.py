@@ -3,15 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import os
 import time
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
+from ...core.runtime import RT, valid_job_id
+from ...runtime.events import CLOSED, HUB
+from ...runtime.scheduler import SCHEDULER, public_job
+from ...services import batch as batch_service
+from ...services import draft as draft_service
+from ...services import image_gen as image_gen_service
+from ...services import jobs_store
+from ...services import video_gen as video_gen_service
+from ...services.archive import upstream_headers
 from .. import context
+from ..deps import require_project as _require_project
 from ..errors import ApiError
 from ..schemas import (BatchEnvelope, BatchStartResponse, ImageJobListResponse, ImageJobSubmitResponse,
                        JobEnvelope, JobListResponse, VideoJobListResponse, VideoJobSubmitResponse)
@@ -22,17 +34,15 @@ router = APIRouter(tags=["jobs"])
 # ---------- 视频任务（统一 Job：kind=video.generate + 旧 VIDEO_JOBS 历史行只读兼容） ----------
 @router.get("/video-jobs", response_model=VideoJobListResponse)
 def get_video_jobs():
-    from ...services.video_gen import video_jobs_public
-    jobs = video_jobs_public()
+    jobs = video_gen_service.video_jobs_public()
     updated = max([int(j.get("createdAt") or 0) for j in jobs] or [0])
     return {"jobs": jobs, "updated_at": updated}
 
 
 @router.post("/video-jobs", status_code=202, response_model=VideoJobSubmitResponse)
 def create_video_job(body: dict | None = Body(default=None)):
-    from ...services.video_gen import submit_video_job
     data = body if isinstance(body, dict) else {}
-    status, payload = submit_video_job(context.cfg(), context.tela_url(), data)
+    status, payload = video_gen_service.submit_video_job(context.cfg(), context.tela_url(), data)
     if status != 200 or not payload.get("ok"):
         raise ApiError(status if status >= 400 else 409,
                        str((payload or {}).get("code") or "video_job_rejected"),
@@ -43,9 +53,8 @@ def create_video_job(body: dict | None = Body(default=None)):
 @router.get("/video-jobs/{jid}/preview")
 def get_video_job_preview(jid: str):
     """实时预览帧：前端只认统一任务 id，由服务端映射到 Tela 上游任务 id 再取图。"""
-    from ...services.video_gen import fetch_preview_for_job
     jid = str(jid or "").strip()
-    res = fetch_preview_for_job(context.cfg(), context.tela_url(), jid)
+    res = video_gen_service.fetch_preview_for_job(context.cfg(), context.tela_url(), jid)
     if not res:
         raise ApiError(404, "preview_unavailable", "预览不可用")
     status, raw, ctype = res
@@ -55,13 +64,10 @@ def get_video_job_preview(jid: str):
 
 
 def _tela_video_get(tela_url: str, cfg: dict, jid: str):
-    import http.client
-    from urllib.parse import urlsplit
-    from ...services.archive import _upstream_headers
     parts = urlsplit(tela_url)
     conn = http.client.HTTPConnection(parts.hostname or "127.0.0.1", parts.port or 80, timeout=6)
     try:
-        conn.request("GET", "/v1/videos/" + jid, headers=_upstream_headers(cfg))
+        conn.request("GET", "/v1/videos/" + jid, headers=upstream_headers(cfg))
         r = conn.getresponse()
         raw = r.read().decode("utf-8", "replace")
         try:
@@ -80,10 +86,6 @@ async def stream_video_job(jid: str, request: Request):
     统一 Job 时代：从调度任务（video.generate）投影成 video.updated 事件（不再轮询 Tela）；
     只有历史遗留的旧任务 id（不在调度器里）才回落到旧的 Tela 直查路径。
     """
-    from starlette.concurrency import run_in_threadpool
-    from ...runtime.events import CLOSED, HUB
-    from ...runtime.scheduler import SCHEDULER
-    from ...services.video_gen import video_update_from_job
     jid = str(jid or "").strip()
     if not jid or not jid.replace("-", "").replace("_", "").isalnum():
         raise ApiError(400, "bad_id", "bad job id")
@@ -91,7 +93,8 @@ async def stream_video_job(jid: str, request: Request):
     tela = context.tela_url()
 
     def _sse(job: dict) -> str:
-        return "event: video.updated\ndata: %s\n\n" % json.dumps(video_update_from_job(job), ensure_ascii=False)
+        return "event: video.updated\ndata: %s\n\n" % json.dumps(
+            video_gen_service.video_update_from_job(job), ensure_ascii=False)
 
     async def gen():
         t0 = time.time()
@@ -185,8 +188,7 @@ async def stream_video_job(jid: str, request: Request):
                 except (TypeError, ValueError):
                     pass
                 try:
-                    from ...services.jobs_store import jobs_patch_locked
-                    await run_in_threadpool(jobs_patch_locked, jid, patch)
+                    await run_in_threadpool(jobs_store.jobs_patch_locked, jid, patch)
                 except Exception:
                     pass
                 break
@@ -200,15 +202,13 @@ async def stream_video_job(jid: str, request: Request):
 # ---------- 图片生成任务 ----------
 @router.get("/image-jobs", response_model=ImageJobListResponse)
 def list_image_jobs(active_only: bool = Query(False)):
-    from ...services.image_gen import gen_jobs_public
-    return {"jobs": gen_jobs_public(active_only=active_only)}
+    return {"jobs": image_gen_service.gen_jobs_public(active_only=active_only)}
 
 
 @router.post("/image-jobs", status_code=202, response_model=ImageJobSubmitResponse)
 def create_image_job(body: dict | None = Body(default=None)):
-    from ...services.image_gen import gen_image_submit
     data = body if isinstance(body, dict) else {}
-    status, payload = gen_image_submit(context.cfg(), context.tela_url(), data)
+    status, payload = image_gen_service.gen_image_submit(context.cfg(), context.tela_url(), data)
     if status != 200 or not payload.get("ok"):
         raise ApiError(status if status >= 400 else 409, "image_job_rejected",
                        str((payload or {}).get("error") or "无法提交生图任务"), payload)
@@ -219,7 +219,6 @@ def create_image_job(body: dict | None = Body(default=None)):
 
 @router.post("/image-jobs/{jid}/cancel", response_model=JobEnvelope)
 def cancel_image_job(jid: str):
-    from ...runtime.scheduler import SCHEDULER, public_job
     jid = str(jid or "").strip()
     for j in SCHEDULER.list_jobs(active_only=True, limit=1000):
         if j.get("kind") != "image.generate":
@@ -232,9 +231,8 @@ def cancel_image_job(jid: str):
 
 # ---------- 统一任务列表（调度器 Job + 旧 video 任务记录） ----------
 def _video_jobs() -> list:
-    from ...services.jobs_store import jobs_load
     try:
-        data = jobs_load() or {}
+        data = jobs_store.jobs_load() or {}
         return [j for j in (data.get("jobs") or []) if isinstance(j, dict)]
     except Exception:
         return []
@@ -245,7 +243,6 @@ def _is_active(j: dict) -> bool:
 
 
 def _merged_jobs(active_only: bool = False, kind: str = "", status: str = "", limit: int = 100) -> list:
-    from ...runtime.scheduler import SCHEDULER, public_job
     out = {}
     try:
         for j in SCHEDULER.list_jobs(active_only=active_only, limit=1000):
@@ -288,14 +285,12 @@ def _merged_jobs(active_only: bool = False, kind: str = "", status: str = "", li
 @router.get("/jobs", response_model=JobListResponse)
 def list_jobs(active: bool = Query(False), kind: str = Query(""), status: str = Query(""),
               limit: int = Query(100, ge=1, le=1000)):
-    from ...runtime.scheduler import SCHEDULER
     items = _merged_jobs(active_only=active, kind=kind, status=status, limit=limit)
     return {"jobs": items, "total": len(items), "stats": SCHEDULER.stats()}
 
 
 @router.get("/jobs/{jid}", response_model=JobEnvelope)
 def get_job(jid: str):
-    from ...runtime.scheduler import SCHEDULER, public_job
     jid = str(jid or "").strip()
     job = SCHEDULER.get_job(jid)
     if job is not None:
@@ -316,7 +311,6 @@ def get_job(jid: str):
 
 @router.post("/jobs/{jid}/cancel", response_model=JobEnvelope)
 def cancel_job(jid: str):
-    from ...runtime.scheduler import SCHEDULER, public_job
     jid = str(jid or "").strip()
     job = SCHEDULER.cancel(jid)
     if job is None:
@@ -336,7 +330,7 @@ def cancel_job(jid: str):
     return {"job": public_job(job)}
 
 
-def _image_event_for_job_update(ev: dict):
+def image_event_for_job_update(ev: dict):
     """job.updated(image.generate) → 附带一份投影好的 image.updated，兼容前端既有生图监听。"""
     if not isinstance(ev, dict) or ev.get("type") != "job.updated":
         return None
@@ -344,10 +338,8 @@ def _image_event_for_job_update(ev: dict):
     if not isinstance(j, dict) or j.get("kind") != "image.generate":
         return None
     try:
-        from ...runtime.scheduler import SCHEDULER
-        from ...services.image_gen import image_job_public
         full = SCHEDULER.get_job(str(j.get("id") or "")) or j
-        pub = image_job_public(full)
+        pub = image_gen_service.image_job_public(full)
         if not pub.get("id"):
             return None
         return {"at": ev.get("at"), "type": "image.updated", "data": {"job": pub}}
@@ -358,7 +350,6 @@ def _image_event_for_job_update(ev: dict):
 # ---------- 事件流 /api/v1/events（SSE，支持 Last-Event-ID 回放） ----------
 @router.get("/events")
 async def events(request: Request, last_id: str = Query(""), timeout: float = Query(0.0, ge=0, le=60)):
-    from ...runtime.events import CLOSED, HUB
     raw = (request.headers.get("last-event-id") or last_id or "").strip()
     lid = int(raw) if raw.isdigit() else None
     sub = HUB.open_subscription(lid)
@@ -391,7 +382,7 @@ async def events(request: Request, last_id: str = Query(""), timeout: float = Qu
                     chunk += "id: %s\n" % ev["id"]
                 chunk += "event: %s\n" % ev.get("type", "message")
                 chunk += "data: %s\n\n" % json.dumps(ev, ensure_ascii=False)
-                extra = await run_in_threadpool(_image_event_for_job_update, ev)
+                extra = await run_in_threadpool(image_event_for_job_update, ev)
                 if extra:
                     chunk += "event: image.updated\ndata: %s\n\n" % json.dumps(extra, ensure_ascii=False)
                 yield chunk
@@ -409,20 +400,17 @@ async def events(request: Request, last_id: str = Query(""), timeout: float = Qu
 # ---------- 批量任务 ----------
 @router.get("/batches", response_model=BatchEnvelope)
 def get_batch():
-    from ...services.batch import batch_snapshot
-    return {"batch": batch_snapshot()}
+    return {"batch": batch_service.batch_snapshot()}
 
 
 @router.post("/projects/{pid}/batches", status_code=202, response_model=BatchStartResponse)
 def start_batch(pid: str, body: dict | None = Body(default=None)):
-    from ...services.batch import batch_start
-    from ..deps import require_project as _require_project
     _require_project(pid)
     data = dict(body) if isinstance(body, dict) else {}
     data["project"] = pid
     if data.get("scene_id") and not data.get("scene"):
         data["scene"] = data.get("scene_id")
-    status, payload = batch_start(context.cfg(), context.tela_url(), data)
+    status, payload = batch_service.batch_start(context.cfg(), context.tela_url(), data)
     if status != 200 or not payload.get("ok"):
         err = payload.get("error") if isinstance(payload, dict) else None
         raise ApiError(status if status >= 400 else 409, "batch_rejected",
@@ -432,15 +420,13 @@ def start_batch(pid: str, body: dict | None = Body(default=None)):
 
 @router.post("/batches/cancel", response_model=BatchEnvelope)
 def cancel_batch():
-    from ...services.batch import batch_cancel
-    return {"batch": batch_cancel()}
+    return {"batch": batch_service.batch_cancel()}
 
 
 @router.post("/batches/{bid}/cancel", response_model=BatchEnvelope)
 def cancel_batch_by_id(bid: str):
-    from ...services.batch import batch_cancel_by_id
     bid = str(bid or "").strip()
-    snap = batch_cancel_by_id(bid)
+    snap = batch_service.batch_cancel_by_id(bid)
     if snap is None:
         raise ApiError(404, "batch_not_found", "没有找到运行中的批量任务：%s" % bid)
     return {"batch": snap}
@@ -449,31 +435,26 @@ def cancel_batch_by_id(bid: str):
 # ---------- 草稿 ----------
 @router.get("/draft")
 def get_draft():
-    from ...core.runtime import RT
-    from ...services.draft import draft_load
-    return {"draft": draft_load(), "dir": RT.draft_dir}
+    return {"draft": draft_service.draft_load(), "dir": RT.draft_dir}
 
 
 @router.put("/draft")
 @router.patch("/draft")
 def put_draft(body: dict = Body(...)):
-    from ...services.draft import draft_save
     if not isinstance(body, dict):
         raise ApiError(400, "bad_request", "body must be object")
-    return {"draft": draft_save(body)}
+    return {"draft": draft_service.draft_save(body)}
 
 
 @router.put("/draft/files/{fid}")
 async def put_draft_file(fid: str, request: Request):
-    from ...core.runtime import RT, valid_job_id
-    from ...services.draft import draft_file_paths
     if not valid_job_id(fid):
         raise ApiError(400, "bad_id", "bad id")
     raw = await request.body()
     if not raw:
         raise ApiError(400, "empty_file", "empty file")
     os.makedirs(RT.draft_files_dir, exist_ok=True)
-    data_path, mime_path, part_path = draft_file_paths(fid)
+    data_path, mime_path, part_path = draft_service.draft_file_paths(fid)
     ctype = (request.headers.get("content-type") or "application/octet-stream")[:120]
 
     def _write():
@@ -498,11 +479,9 @@ async def put_draft_file(fid: str, request: Request):
 
 @router.get("/draft/files/{fid}")
 def get_draft_file(fid: str):
-    from ...core.runtime import valid_job_id
-    from ...services.draft import draft_file_paths
     if not valid_job_id(fid):
         raise ApiError(400, "bad_id", "bad id")
-    data_path, mime_path, _part = draft_file_paths(fid)
+    data_path, mime_path, _part = draft_service.draft_file_paths(fid)
     if not os.path.isfile(data_path):
         raise ApiError(404, "draft_file_missing", "draft file missing")
     ctype = "application/octet-stream"
@@ -517,11 +496,9 @@ def get_draft_file(fid: str):
 
 @router.delete("/draft/files/{fid}")
 def delete_draft_file(fid: str):
-    from ...core.runtime import valid_job_id
-    from ...services.draft import draft_file_paths
     if not valid_job_id(fid):
         raise ApiError(400, "bad_id", "bad id")
-    data_path, mime_path, part_path = draft_file_paths(fid)
+    data_path, mime_path, part_path = draft_service.draft_file_paths(fid)
     for p in (data_path, mime_path, part_path):
         try:
             os.remove(p)

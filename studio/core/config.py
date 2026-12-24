@@ -14,7 +14,7 @@ import time
 
 from . import paths as _paths
 from .constants import COMFY_DEFAULTS, IMAGE_MODEL_FILE, IMAGE_MODEL_ARGS_DEFAULT
-from .runtime import RT, log, _read_json_dict
+from .runtime import RT, log, read_json_dict
 
 # 配置目录固定为 ROOT/config（配置本身的位置不能再由配置决定）
 CONFIG_DIR = str(_paths.ROOT / "config")
@@ -93,7 +93,7 @@ def default_config() -> dict:
     }
 
 
-def _normalize_image_provider(cfg: dict, raw: dict) -> dict:
+def normalize_image_provider(cfg: dict, raw: dict) -> dict:
     prov = str(raw.get("image_provider") or "").strip().lower()
     cfg["image_provider"] = prov if prov in ("tela", "comfyui") else "comfyui"
     rc = raw.get("comfyui") if isinstance(raw.get("comfyui"), dict) else {}
@@ -158,7 +158,7 @@ def _normalize_models(cfg: dict, raw: dict) -> dict:
     return sync_active_fields(cfg)
 
 
-def _layout_public() -> dict:
+def layout_public() -> dict:
     """解析后的绝对路径（给设置页展示最终落点用）。"""
     out = {}
     for k, v in (RT.layout or {}).items():
@@ -190,7 +190,7 @@ def _legacy_config_seed() -> dict:
     也不抄旧的绝对路径（tela_exe / output_dir / archive_dir）。STUDIO_ROOT 指到测试目录时不读。"""
     if (os.environ.get("STUDIO_ROOT") or "").strip():
         return {}
-    old = _read_json_dict(os.path.join(os.path.expanduser("~"), ".tela-studio", "config.json"))
+    old = read_json_dict(os.path.join(os.path.expanduser("~"), ".tela-studio", "config.json"))
     if not old:
         return {}
     keep = ("checkpoint", "listen", "api_key", "extra_args", "audio_soft", "active_mode",
@@ -201,14 +201,14 @@ def _legacy_config_seed() -> dict:
 def load_config() -> dict:
     cfg = default_config()
     exists = os.path.isfile(CONFIG_PATH)
-    raw = _read_json_dict(CONFIG_PATH) if exists else {}
+    raw = read_json_dict(CONFIG_PATH) if exists else {}
     first_time = not exists
     if first_time:
         raw = _legacy_config_seed()
     cfg.update(raw)
     raw = raw if isinstance(raw, dict) else {}
     _normalize_paths(cfg, raw)
-    _normalize_image_provider(_normalize_models(cfg, raw), raw)
+    normalize_image_provider(_normalize_models(cfg, raw), raw)
     apply_layout(cfg)
     cfg["tela_exe"] = _derived_tela_exe(cfg)
     if first_time:
@@ -264,7 +264,7 @@ def job_cfg_snapshot(cfg: dict) -> dict:
     return snap
 
 
-def _read_serve_state() -> dict:
+def read_serve_state() -> dict:
     try:
         with open(RT.serve_state_path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
@@ -273,7 +273,7 @@ def _read_serve_state() -> dict:
         return {}
 
 
-def _write_serve_state(data: dict) -> None:
+def write_serve_state(data: dict) -> None:
     try:
         os.makedirs(RT.state_dir, exist_ok=True)
         _write_json_atomic_locked(RT.serve_state_path, data)
@@ -281,7 +281,7 @@ def _write_serve_state(data: dict) -> None:
         pass
 
 
-def _clear_serve_state() -> None:
+def clear_serve_state() -> None:
     try:
         os.remove(RT.serve_state_path)
     except OSError:

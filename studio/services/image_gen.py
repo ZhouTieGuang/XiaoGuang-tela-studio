@@ -22,8 +22,8 @@ from ..core.config import job_cfg_snapshot
 from ..runtime.events import HUB as _EVENT_HUB
 from ..runtime.scheduler import JobCancelled, SCHEDULER
 from ..core.constants import COMFY_DEFAULTS, IMAGE_MODEL_FILE
-from ..core.runtime import RT, _upstream_headers
-from ..domain.assets.sensitive import _GORE_TEXT_RE
+from ..core.runtime import RT, upstream_headers
+from ..domain.assets.sensitive import GORE_TEXT_RE
 from .image_store import image_paths, image_save
 from .story import active_project_id, load_story_project, normalize_story_project, find_asset_in, bind_asset_image
 from .style import sensitive_asset_proxy_kind, compose_asset_prompt
@@ -268,7 +268,7 @@ def comfy_generate(cfg: dict, prompt: str, size: str = "1024x1024", seed=None, s
     raise RuntimeError("ComfyUI 生成超时（%d 秒）" % int(tmo))
 
 
-def _tela_http_json(url: str, method: str, path: str, body=None, headers=None, timeout=600):
+def tela_http_json(url: str, method: str, path: str, body=None, headers=None, timeout=600):
     parts = urlsplit(url)
     conn = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=timeout)
     try:
@@ -307,8 +307,8 @@ def tela_image_generate(cfg: dict, tela_url: str, prompt: str, size: str = "1024
     if progress_cb:
         progress_cb(8, "Tela · Ideogram 出图中…")
     try:
-        status, raw = _tela_http_json(tela_url, "POST", "/v1/images/generations", payload,
-                                      _upstream_headers(cfg), timeout=900)
+        status, raw = tela_http_json(tela_url, "POST", "/v1/images/generations", payload,
+                                      upstream_headers(cfg), timeout=900)
     except Exception as exc:
         raise RuntimeError("连不上 tela serve（%s）：%s" % (tela_url, exc))
     if status != 200:
@@ -341,7 +341,7 @@ def tela_image_generate(cfg: dict, tela_url: str, prompt: str, size: str = "1024
             parts = urlsplit(tela_url)
             conn = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=120)
             try:
-                conn.request("GET", u, headers=_upstream_headers(cfg))
+                conn.request("GET", u, headers=upstream_headers(cfg))
                 r2 = conn.getresponse()
                 blob = r2.read() if r2.status == 200 else b""
             finally:
@@ -350,7 +350,7 @@ def tela_image_generate(cfg: dict, tela_url: str, prompt: str, size: str = "1024
                 except Exception:
                     pass
         else:
-            st2, b2 = _tela_http_json(tela_url, "GET", path, None, _upstream_headers(cfg), timeout=120)
+            st2, b2 = tela_http_json(tela_url, "GET", path, None, upstream_headers(cfg), timeout=120)
             blob = b2 if st2 == 200 else b""
     if not blob:
         raise RuntimeError("tela 返回里没有图片数据")
@@ -363,7 +363,7 @@ def tela_image_generate(cfg: dict, tela_url: str, prompt: str, size: str = "1024
 
 
 # ---------- 生图任务（统一 Job：kind=image.generate，SCHEDULER 为唯一记录） ----------
-_GEN_REFS_LOCK = threading.Lock()
+GEN_REFS_LOCK = threading.Lock()
 GEN_JOB_REFS = {}  # legacy_id -> [dataUrl]（参考图 base64 太大，只放内存，不写库）
 
 
@@ -496,7 +496,7 @@ def _image_safe_retry_prompt(prompt: str, owner: dict, cfg: dict) -> str:
     keep = []
     for c in re.split(r"[，,；;。\n]+", str(prompt or "")):
         c = c.strip()
-        if not c or _GORE_TEXT_RE.search(c):
+        if not c or GORE_TEXT_RE.search(c):
             continue
         keep.append(c)
     out = "，".join(keep).strip("，")
@@ -505,7 +505,7 @@ def _image_safe_retry_prompt(prompt: str, owner: dict, cfg: dict) -> str:
     return out if out and out != str(prompt or "").strip() else ""
 
 
-def _gen_image_worker(job_payload: dict, cfg: dict, tela_url: str, sched_ctx=None, raise_on_error: bool = True):
+def gen_image_worker(job_payload: dict, cfg: dict, tela_url: str, sched_ctx=None, raise_on_error: bool = True):
     """执行一条生图任务（由 JobScheduler 的 image.generate worker 调用）。
 
     进度/阶段直接写调度任务（job.updated 事件），不再写第二份 legacy 记录。
@@ -526,7 +526,7 @@ def _gen_image_worker(job_payload: dict, cfg: dict, tela_url: str, sched_ctx=Non
             sched_ctx.update(progress=p, stage=stage)
 
     def _drop_refs():
-        with _GEN_REFS_LOCK:
+        with GEN_REFS_LOCK:
             GEN_JOB_REFS.pop(jid, None)
 
     try:
@@ -542,7 +542,7 @@ def _gen_image_worker(job_payload: dict, cfg: dict, tela_url: str, sched_ctx=Non
         if provider == "comfyui":
             res = comfy_generate(cfg, prompt, size=size, seed=seed, steps=steps, progress_cb=cb)
         else:
-            with _GEN_REFS_LOCK:
+            with GEN_REFS_LOCK:
                 refs_data = GEN_JOB_REFS.pop(jid, []) or []
             try:
                 res = tela_image_generate(cfg, tela_url, prompt, size=size, seed=seed, steps=steps,
@@ -649,7 +649,7 @@ def gen_image_submit(cfg: dict, tela_url: str, body: dict) -> tuple:
             return (503 if code == "runtime_not_ready" else 409), {"ok": False, "error": err, "code": code}
     jid = "gi_" + base64.b32encode(os.urandom(6)).decode("ascii").lower().replace("=", "")[:8]
     if refs_data and provider == "tela":
-        with _GEN_REFS_LOCK:
+        with GEN_REFS_LOCK:
             GEN_JOB_REFS[jid] = refs_data
     model = (comfy_cfg(cfg)["model"] if provider == "comfyui"
              else (((cfg.get("models") or {}).get("image") or {}).get("checkpoint") or IMAGE_MODEL_FILE))
@@ -670,11 +670,11 @@ def gen_image_submit(cfg: dict, tela_url: str, body: dict) -> tuple:
             priority=10, legacy_id=jid, idempotency_key=idem,
         )
     except Exception as exc:
-        with _GEN_REFS_LOCK:
+        with GEN_REFS_LOCK:
             GEN_JOB_REFS.pop(jid, None)
         return 503, {"ok": False, "error": "调度器不可用：%s" % exc, "code": "scheduler_unavailable"}
     reused = bool(sched_job.get("_deduped"))
     if reused:
-        with _GEN_REFS_LOCK:
+        with GEN_REFS_LOCK:
             GEN_JOB_REFS.pop(jid, None)
     return 200, {"ok": True, "job": image_job_public(sched_job), "provider": provider, "reused": reused}

@@ -1,6 +1,9 @@
 /* Studio API v1 端点封装（契约由 docs/openapi.json 生成到 ./schema.d.ts）
  * 组件/Store 只通过这里访问后端，不再散落各接口路径。 */
 import { api, apiUrl, qs, ssePost, ApiError, API_BASE, type ApiOpts, type SseHandlers } from './client'
+import type { components } from './schema'
+
+type Schemas = components['schemas']
 
 export { api, apiUrl, qs, ssePost, ApiError, API_BASE }
 export type { ApiOpts, SseHandlers }
@@ -67,26 +70,29 @@ export const shotBind = (pid: string, sid: string, body: { vid: string; make_pic
 
 /* ---------- 任务 / 事件 / 批量 / 草稿 ---------- */
 export const eventsUrl = () => apiUrl('/events')
-export const listJobs = (q: Record<string, any> = {}) => api('/jobs', { query: q })
-export const getJob = (jid: string) => api('/jobs/' + encodeURIComponent(jid))
-export const cancelJob = (jid: string) => api('/jobs/' + encodeURIComponent(jid) + '/cancel', { method: 'POST', json: {} })
+export const listJobs = (q: Record<string, any> = {}) => api<Schemas['JobListResponse']>('/jobs', { query: q })
+export const getJob = (jid: string) => api<Schemas['JobEnvelope']>('/jobs/' + encodeURIComponent(jid))
+export const cancelJob = (jid: string) =>
+  api<Schemas['JobEnvelope']>('/jobs/' + encodeURIComponent(jid) + '/cancel', { method: 'POST', json: {} })
 
-export const listImageJobs = (activeOnly = false) => api('/image-jobs', { query: activeOnly ? { active_only: true } : undefined })
-export const submitImageJob = (body: any) => api('/image-jobs', { method: 'POST', json: body })
-export const cancelImageJob = (jid: string) => api('/image-jobs/' + encodeURIComponent(jid) + '/cancel', { method: 'POST', json: {} })
+export const listImageJobs = (activeOnly = false) =>
+  api<Schemas['ImageJobListResponse']>('/image-jobs', { query: activeOnly ? { active_only: true } : undefined })
+export const submitImageJob = (body: any) => api<Schemas['ImageJobSubmitResponse']>('/image-jobs', { method: 'POST', json: body })
+export const cancelImageJob = (jid: string) =>
+  api<Schemas['JobEnvelope']>('/image-jobs/' + encodeURIComponent(jid) + '/cancel', { method: 'POST', json: {} })
 
-export const listVideoJobs = () => api('/video-jobs')
-export const submitVideoJob = (body: any) => api('/video-jobs', { method: 'POST', json: body })
+export const listVideoJobs = () => api<Schemas['VideoJobListResponse']>('/video-jobs')
+export const submitVideoJob = (body: any) => api<Schemas['VideoJobSubmitResponse']>('/video-jobs', { method: 'POST', json: body })
 export const videoJobStreamUrl = (jid: string) => apiUrl('/video-jobs/' + encodeURIComponent(jid) + '/stream')
 export const videoJobPreviewUrl = (jid: string, t = 0) =>
   apiUrl('/video-jobs/' + encodeURIComponent(jid) + '/preview') + (t ? '?t=' + t : '')
 
-export const getBatch = () => api('/batches')
+export const getBatch = () => api<Schemas['BatchEnvelope']>('/batches')
 export const startBatch = (pid: string, body: any) =>
-  api('/projects/' + encodeURIComponent(pid) + '/batches', { method: 'POST', json: body })
-export const cancelBatch = () => api('/batches/cancel', { method: 'POST', json: {} })
+  api<Schemas['BatchStartResponse']>('/projects/' + encodeURIComponent(pid) + '/batches', { method: 'POST', json: body })
+export const cancelBatch = () => api<Schemas['BatchEnvelope']>('/batches/cancel', { method: 'POST', json: {} })
 export const cancelBatchById = (bid: string) =>
-  api('/batches/' + encodeURIComponent(bid) + '/cancel', { method: 'POST', json: {} })
+  api<Schemas['BatchEnvelope']>('/batches/' + encodeURIComponent(bid) + '/cancel', { method: 'POST', json: {} })
 
 export const getDraft = () => api('/draft')
 export const saveDraft = (body: any) => api('/draft', { method: 'PUT', json: body })

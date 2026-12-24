@@ -15,7 +15,7 @@ def _mock_clean():
                                     copy.deepcopy(templates.MOCK_ASSETS), templates.MOCK_SPEAKERS)
     raw = {"title": "长坂坡", "speakers": copy.deepcopy(templates.MOCK_SPEAKERS),
            "assets": copy.deepcopy(templates.MOCK_ASSETS), "shots": shots}
-    return N._build_storyboard_project(raw)
+    return N.build_storyboard_project(raw)
 
 
 def test_mock_roundtrip_clean_render_validate():
@@ -48,7 +48,7 @@ def test_clean_shot_snaps_frames_and_fixes_prev_tail():
            "assets": copy.deepcopy(templates.MOCK_ASSETS), "shots": shots}
     raw["shots"][0]["frames"] = 100
     raw["shots"][1]["frames"] = 200
-    clean, val = N._build_storyboard_project(raw)
+    clean, val = N.build_storyboard_project(raw)
     assert clean["shots"][0]["frames"] == 107
     assert clean["shots"][1]["frames"] == 192
     assert any("17k+5" in i for i in val["issues"])
@@ -62,13 +62,13 @@ def test_prev_tail_in_first_shot_is_dropped():
                           "name": "上一镜结束帧"})
     raw = {"title": "t", "speakers": copy.deepcopy(templates.MOCK_SPEAKERS),
            "assets": copy.deepcopy(templates.MOCK_ASSETS), "shots": [first]}
-    clean, val = N._build_storyboard_project(raw)
+    clean, val = N.build_storyboard_project(raw)
     assert all(r.get("type") != "prev_tail" for r in clean["shots"][0]["refs"])
     assert any("第一镜" in i for i in val["issues"])
 
 
 def test_parse_outline_and_helpers():
-    title, scenes = N._parse_outline("《荆轲刺秦》\nS01｜燕市酒肆｜荆轲与高渐离在酒肆相见\nS02｜秦宫｜献图行刺\n")
+    title, scenes = N.parse_outline("《荆轲刺秦》\nS01｜燕市酒肆｜荆轲与高渐离在酒肆相见\nS02｜秦宫｜献图行刺\n")
     assert title == "荆轲刺秦"
     assert [s["id"] for s in scenes] == ["S01", "S02"]
     assert scenes[0]["title"] == "燕市酒肆" and "高渐离" in scenes[0]["gist"]
@@ -76,10 +76,10 @@ def test_parse_outline_and_helpers():
 
     proj = {"scenes": [{"id": "S01", "shots": [{"id": "SH01", "end_state": "甲"}, {"id": "SH03", "end_state": "乙"}]},
                        {"id": "S02", "shots": [{"id": "SH05", "end_state": "丙"}]}]}
-    assert N._global_shot_no(proj) == 5
-    assert N._last_end_state(proj) == "丙"
+    assert N.global_shot_no(proj) == 5
+    assert N.last_end_state(proj) == "丙"
 
-    items, nxt = N._renumber_scene_shots(
+    items, nxt = N.renumber_scene_shots(
         [{"id": "SH01", "refs": [{"slot": 1, "asset": "SC01"}, {"slot": 2, "type": "prev_tail", "from_shot": "SH01", "asset": "TAIL_SH01"}]},
          {"id": "SH02", "refs": []}], 6)
     assert [s["id"] for s in items] == ["SH06", "SH07"] and nxt == 8
@@ -151,13 +151,13 @@ def test_speaker_binding_uses_subject_slot_not_global_speaker_number():
         "2.5s 张飞（S2）说道：<d>[Chinese] 云长兄，你那解良的事，细说。</d>"
         "5.5s 刘备侧身端起陶碗。"
     )
-    out = N._compose_prompt_with_assets(raw, refs, N._build_asset_map(assets),
+    out = N.compose_prompt_with_assets(raw, refs, N.build_asset_map(assets),
                                         speakers=speakers, dialogue=dialogue)
     assert "2.5s <Subject 1> (S2) 东汉末年燕地壮汉，约二十五岁，男声，张飞说道：" in out
     assert "张飞（S2）" not in out
     assert "<Subject 2> (S2)" not in out
     # 幂等：预填重复组装不会重复叠加标签/声音身份
-    assert N._compose_prompt_with_assets(out, refs, N._build_asset_map(assets),
+    assert N.compose_prompt_with_assets(out, refs, N.build_asset_map(assets),
                                          speakers=speakers, dialogue=dialogue) == out
 
 
@@ -177,7 +177,7 @@ def test_speaker_binding_fixes_missing_ids_and_voice_added_once_per_shot():
         "3.0s 张飞仰头，嗓门最大：<d>[Chinese] 不求同年同月同日死——</d> "
         "5.0s 关羽再拜：<d>[Chinese] 皇天后土，实鉴此心。</d>"
     )
-    out = N._compose_prompt_with_assets(raw, refs, N._build_asset_map(assets),
+    out = N.compose_prompt_with_assets(raw, refs, N.build_asset_map(assets),
                                         speakers=speakers, dialogue=dialogue)
     assert "1.0s <Subject 1> (S3) 东汉末年河东壮士，约三十岁，男声，关羽抬眼，沉声接道：" in out
     assert "3.0s <Subject 2> (S2) 东汉末年燕地壮汉，约二十五岁，男声，张飞仰头，嗓门最大：" in out

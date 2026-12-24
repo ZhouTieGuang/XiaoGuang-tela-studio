@@ -7,7 +7,7 @@ import re
 from .. import style_cards as _sc
 from ..media import project_aspect_info
 from .sensitive import (
-    _SAFE_PROXY_CORE, _SAFE_PROXY_DIRECTIVE, _GORE_TEXT_RE, asset_directive_text,
+    SAFE_PROXY_CORE, SAFE_PROXY_DIRECTIVE, GORE_TEXT_RE, asset_directive_text,
     proxy_style_anchor, sensitive_asset_proxy_kind,
 )
 
@@ -56,7 +56,7 @@ _CN_SETTING_RE = re.compile(
     r"古代|古装|朝服|官服|深衣|汉服|燕国|秦国|楚国|赵国|齐国|魏国|韩国|太子|皇帝|中国|华夏|中原|荆轲|秦始皇")
 
 
-def _is_cn_setting(proj, text: str = "") -> bool:
+def is_cn_setting(proj, text: str = "") -> bool:
     blob = " ".join([
         str((proj or {}).get("theme") or "") if isinstance(proj, dict) else "",
         str((proj or {}).get("name") or "") if isinstance(proj, dict) else "",
@@ -123,7 +123,7 @@ def strip_aspect_phrases(text: str) -> str:
     return "，".join(kept).strip("，")
 
 
-def _strip_consistency_text(text: str) -> str:
+def strip_consistency_text(text: str) -> str:
     p = _CHAR_CONSISTENCY_TEXT_RE.sub("", str(text or ""))
     p = _CHAR_SAME_FACE_TEXT_RE.sub("", p)
     return p.strip()
@@ -142,7 +142,7 @@ def sanitize_asset_core(prompt: str, group: str) -> str:
         c2 = _ASPECT_PHRASE_RE.sub("", c).strip(" 的、，；;")
         if not c2:
             continue
-        if _GORE_TEXT_RE.search(c2):
+        if GORE_TEXT_RE.search(c2):
             continue
         if group == "characters":
             if re.fullmatch(r"(?:全身|全身体|全身照|正面|正面照|半身|半身照)", c2):
@@ -175,7 +175,7 @@ def sanitize_asset_core(prompt: str, group: str) -> str:
     return "，".join(kept).strip("，")
 
 
-def _asset_name_for_code(proj, code: str) -> str:
+def asset_name_for_code(proj, code: str) -> str:
     code = str(code or "").strip().upper()
     ad = (proj or {}).get("assets") if isinstance(proj, dict) else {}
     if isinstance(ad, dict):
@@ -214,20 +214,20 @@ def normalize_asset_prompt(prompt: str, group: str, proj=None, code: str = "", n
     kind = sensitive_asset_proxy_kind(name, p)
     if kind:
         # 尸体/尸身/首级等敏感资产：强制改用合规视觉替代，忽略模型可能写出的血腥描述或空提示词
-        core = _SAFE_PROXY_CORE[kind]
-        return "，".join([core, _SAFE_PROXY_DIRECTIVE[kind],
+        core = SAFE_PROXY_CORE[kind]
+        return "，".join([core, SAFE_PROXY_DIRECTIVE[kind],
                           asset_aspect_text(proj, group)])
     if not p:
         return ""
     if proj is not None:
         p = _strip_style_anchor_text(p, proj, group, cards)
-    p = _strip_consistency_text(p)
+    p = strip_consistency_text(p)
     p = strip_aspect_phrases(p)
     core = sanitize_asset_core(p, group)
     if not core:
         return ""
     parts = []
-    if group == "characters" and _is_cn_setting(proj, core):
+    if group == "characters" and is_cn_setting(proj, core):
         parts.append(ASSET_CHAR_CN_PREFIX)
     parts.append(core)
     parts.append(asset_directive_text(group, core, name, proxy_kind=kind))
@@ -239,27 +239,27 @@ def compose_asset_prompt(prompt: str, proj, code: str, cards=None) -> str:
     """生成资产图最终提示词：资产专用风格锚句 + 清洗后的纯内容 + 正面全身/纯白底/空镜指令 + 画幅。
     人物/道具纯白底、人物正面全身、场景空镜；支持重复调用（幂等）。"""
     group = asset_group_for_code(code)
-    name = _asset_name_for_code(proj, code)
+    name = asset_name_for_code(proj, code)
     p = str(prompt or "").strip()
     kind = sensitive_asset_proxy_kind(name, p)
     if kind:
-        core = _SAFE_PROXY_CORE[kind]
+        core = SAFE_PROXY_CORE[kind]
         parts = []
         anchor = proxy_style_anchor(proj, group, cards)
         if anchor:
             parts.append(anchor)
         parts.append(core)
-        parts.append(_SAFE_PROXY_DIRECTIVE[kind])
+        parts.append(SAFE_PROXY_DIRECTIVE[kind])
         parts.append(asset_aspect_text(proj, group))
         return "\n".join(parts)
     p = _strip_style_anchor_text(p, proj, group, cards)
-    p = _strip_consistency_text(p)
+    p = strip_consistency_text(p)
     p = strip_aspect_phrases(p)
     core = sanitize_asset_core(p, group)
     if not core:
         return ""
     anchor = _sc.resolve_project_style(cards, proj, group).get("anchor") or ""
-    if group == "characters" and _is_cn_setting(proj, core):
+    if group == "characters" and is_cn_setting(proj, core):
         core = ASSET_CHAR_CN_PREFIX + "，" + core
     parts = []
     if anchor:

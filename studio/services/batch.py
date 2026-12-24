@@ -23,7 +23,7 @@ from .archive import bind_shot_media
 from .image_gen import comfy_ping, gen_image_submit, gen_jobs_public, image_job_by_legacy
 from .image_store import image_paths
 from .prefill import shot_prefill_payload
-from .story import (active_project_id, _project_path, _valid_project_id, load_story_project,
+from .story import (active_project_id, project_path, valid_project_id, load_story_project,
                     normalize_story_project)
 from .style import asset_aspect_info, asset_group_for_code, normalize_asset_prompt
 from .tela_process import served_info, tela_health
@@ -179,7 +179,7 @@ def _batch_running() -> bool:
 
 
 # ---------- 镜头预填（studio/services/prefill.py） ----------
-from .prefill import (_find_shot_in_project, _strip_first_frame_start_facing,
+from .prefill import (find_shot_in_project, strip_first_frame_start_facing,
                       adapt_prompt_for_first_frame, shot_prefill_payload)
 
 
@@ -549,7 +549,7 @@ def batch_start(cfg: dict, tela_url: str, body: dict) -> tuple:
     if kind not in BATCH_KIND_LABEL:
         return 400, {"ok": False, "error": "kind 只支持 asset_image / shot_video"}
     pid = str((body or {}).get("project") or "").strip() or active_project_id()
-    if not _valid_project_id(pid) or not os.path.isfile(_project_path(pid)):
+    if not valid_project_id(pid) or not os.path.isfile(project_path(pid)):
         return 404, {"ok": False, "error": "项目不存在"}
     with BATCH_LOCK:
         cur = _batch_read()

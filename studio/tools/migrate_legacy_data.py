@@ -210,12 +210,12 @@ def main(argv=None) -> int:
             active_pid = ""
     if active_pid and (project_repo.exists(active_pid) or active_pid in [x["id"] for x in migrated_pids]):
         if not dry:
-            story._write_active_project(active_pid)
+            story.write_active_project(active_pid)
         report["active_project"] = active_pid
     elif migrated_pids:
         pick = max(migrated_pids, key=lambda x: int(x.get("updated_at") or 0))
         if not dry:
-            story._write_active_project(pick["id"])
+            story.write_active_project(pick["id"])
         report["active_project"] = pick["id"]
 
     # ---------- 4. 草稿 ----------

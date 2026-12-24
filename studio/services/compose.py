@@ -15,7 +15,7 @@ from ..domain.compose_plan import (normalize_compose_scope, compose_shot_list,
 from ..runtime import clip_qc as _clip_qc
 from ..runtime.scheduler import JobCancelled
 from .archive import archive_dir, archive_list, find_ffmpeg
-from .story import _project_dir, load_story_project, normalize_story_project
+from .story import project_dir, load_story_project, normalize_story_project
 
 
 COMPOSE_LOCK = threading.Lock()
@@ -24,7 +24,7 @@ COMPOSE_RUNNING = set()  # 正在合成的项目 id
 
 
 def compose_dir(pid):
-    d = os.path.join(_project_dir(pid), "compose")
+    d = os.path.join(project_dir(pid), "compose")
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -39,29 +39,29 @@ def compose_scope_dir(pid, scope="all"):
     return d
 
 
-def _compose_final(pid, scope="all"):
+def compose_final(pid, scope="all"):
     return os.path.join(compose_scope_dir(pid, scope), "final.mp4")
 
 
-def _compose_poster(pid, scope="all"):
+def compose_poster(pid, scope="all"):
     return os.path.join(compose_scope_dir(pid, scope), "final.jpg")
 
 
-def _compose_ass(pid, scope="all"):
+def compose_ass(pid, scope="all"):
     return os.path.join(compose_scope_dir(pid, scope), "final.ass")
 
 
-def _compose_srt(pid, scope="all"):
+def compose_srt(pid, scope="all"):
     return os.path.join(compose_scope_dir(pid, scope), "final.srt")
 
 
-def _compose_state_path(pid, scope="all"):
+def compose_state_path(pid, scope="all"):
     return os.path.join(compose_scope_dir(pid, scope), "state.json")
 
 
 def compose_state_load(pid, scope="all"):
     try:
-        with open(_compose_state_path(pid, scope), "r", encoding="utf-8") as fh:
+        with open(compose_state_path(pid, scope), "r", encoding="utf-8") as fh:
             d = json.load(fh)
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
@@ -70,7 +70,7 @@ def compose_state_load(pid, scope="all"):
 
 def compose_state_save(pid, st, scope="all"):
     try:
-        p = _compose_state_path(pid, scope)
+        p = compose_state_path(pid, scope)
         tmp = p + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(st, fh, ensure_ascii=False, indent=1)
@@ -163,9 +163,9 @@ def compose_snapshot(cfg: dict, pid: str, scope: str = "all"):
     if status == "running" and pid not in COMPOSE_RUNNING:
         status = "failed"
         error = error or "服务重启，合成中断，请重新合成"
-    final = _compose_final(pid, want)
+    final = compose_final(pid, want)
     has_video = os.path.isfile(final) and os.path.getsize(final) > 0
-    srt_file = _compose_srt(pid, want)
+    srt_file = compose_srt(pid, want)
     has_srt = os.path.isfile(srt_file) and os.path.getsize(srt_file) > 0
     try:
         mtime = int(os.path.getmtime(final)) if has_video else 0
@@ -220,9 +220,9 @@ def compose_run(cfg: dict, pid: str, scope: str = "all", ctx=None):
     """
     want = normalize_compose_scope(scope) or "all"
     od = compose_scope_dir(pid, want)
-    final = _compose_final(pid, want)
-    final_ass = _compose_ass(pid, want)
-    final_srt = _compose_srt(pid, want)
+    final = compose_final(pid, want)
+    final_ass = compose_ass(pid, want)
+    final_srt = compose_srt(pid, want)
     tmp = os.path.join(od, "final.part.mp4")
     ass_tmp = os.path.join(od, "final.part.ass")
     srt_tmp = os.path.join(od, "final.part.srt")
@@ -389,7 +389,7 @@ def compose_run(cfg: dict, pid: str, scope: str = "all", ctx=None):
                 except OSError:
                     pass
         upd(progress=95, step="生成成片封面")
-        jpg = _compose_poster(pid, want)
+        jpg = compose_poster(pid, want)
         try:
             if os.path.isfile(jpg):
                 os.remove(jpg)

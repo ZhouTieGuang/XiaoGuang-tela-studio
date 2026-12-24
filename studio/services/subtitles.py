@@ -21,7 +21,7 @@ import unicodedata
 
 from ..core import paths as _paths
 from ..core.runtime import log
-from .story import _project_dir, load_story_project, normalize_story_project
+from .story import project_dir, load_story_project, normalize_story_project
 
 ASR_MODEL_NAME = "small"
 ASR_MODEL_REPO = "models--Systran--faster-whisper-small"
@@ -559,7 +559,7 @@ def build_subtitles(cfg: dict, pid: str, plan, infos, width: int, height: int,
         acc += max(0.05, float((info or {}).get("duration") or 0))
     total_dur = acc
 
-    cache_path = os.path.join(_project_dir(pid), "compose", "subtitle_cache.json")
+    cache_path = os.path.join(project_dir(pid), "compose", "subtitle_cache.json")
     cache = _load_cache(cache_path)
     entries = cache["entries"]
 

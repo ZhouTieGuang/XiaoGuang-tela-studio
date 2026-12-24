@@ -17,17 +17,17 @@ from ..domain.storyboard.templates import (MOCK_ASSETS, MOCK_OUTLINE_TEXT, MOCK_
                                           MOCK_SPEAKERS, MOCK_STORY, OUTLINE_SYSTEM, SCENE_SYSTEM,
                                           STORYBOARD_SCENE_APPENDIX, STORYBOARD_SYSTEM_V2)
 from ..domain.text.json_salvage import extract_json as _extract_json
-from .llm import _llm_stream_events, llm_cfg
+from .llm import llm_stream_events, llm_cfg
 from .story import load_story_project, save_story_project
 from .style import normalize_asset_prompt, resolve_project_style
 
 
-def _merge_assets(assets, raw_assets, proj=None):
-    return _sb_norm._merge_assets(assets, raw_assets, proj, normalize_prompt=normalize_asset_prompt)
+def merge_assets(assets, raw_assets, proj=None):
+    return _sb_norm.merge_assets(assets, raw_assets, proj, normalize_prompt=normalize_asset_prompt)
 
 
-def _build_storyboard_project(raw, proj=None):
-    return _sb_norm._build_storyboard_project(raw, proj, normalize_prompt=normalize_asset_prompt)
+def build_storyboard_project(raw, proj=None):
+    return _sb_norm.build_storyboard_project(raw, proj, normalize_prompt=normalize_asset_prompt)
 
 
 def _render_storyboard_md(proj, only_scene=None):
@@ -47,15 +47,15 @@ def build_scene_storyboard(proj, scene, raw):
     speakers = proj.setdefault("speakers", [])
     if not isinstance(speakers, list):
         speakers = proj["speakers"] = []
-    added_assets = _merge_assets(assets, raw.get("assets"), proj)
-    added_speakers = _sb_norm._merge_speakers(speakers, raw.get("speakers"))
-    start = _sb_norm._global_shot_no(proj) + 1
-    renumbered, _next = _sb_norm._renumber_scene_shots(shots_raw, start)
+    added_assets = merge_assets(assets, raw.get("assets"), proj)
+    added_speakers = _sb_norm.merge_speakers(speakers, raw.get("speakers"))
+    start = _sb_norm.global_shot_no(proj) + 1
+    renumbered, _next = _sb_norm.renumber_scene_shots(shots_raw, start)
     view = {"title": proj.get("title") or "未命名", "speakers": speakers,
             "assets": {g: (assets.get(g) if isinstance(assets.get(g), list) else [])
                        for g in ("characters", "props", "scenes")},
             "shots": renumbered}
-    clean, validation = _build_storyboard_project(view, proj)
+    clean, validation = build_storyboard_project(view, proj)
     validation["added_assets"] = added_assets
     validation["added_speakers"] = added_speakers
     try:
@@ -77,7 +77,7 @@ def llm_chat_events(cfg: dict, data: dict):
                 yield {"delta": text[i:i + 8]}
                 time.sleep(0.02)
         else:
-            for ev in _llm_stream_events(c, msgs, data.get("temperature"), data.get("max_tokens") or 2048,
+            for ev in llm_stream_events(c, msgs, data.get("temperature"), data.get("max_tokens") or 2048,
                                          effort=data.get("reasoning_effort")):
                 yield ev
     except Exception as exc:
@@ -100,7 +100,7 @@ def outline_stream_events(cfg: dict, pid: str, theme: str, data: dict | None = N
                 {"role": "user", "content": "【主题/原著要求】\n" + theme + "\n\n请输出分场大纲。"},
             ]
             text = ""
-            for ev in _llm_stream_events(c, messages, data.get("temperature"), 4096,
+            for ev in llm_stream_events(c, messages, data.get("temperature"), 4096,
                                          effort=data.get("reasoning_effort")):
                 if "error" in ev:
                     yield {"error": ev["error"]}
@@ -114,7 +114,7 @@ def outline_stream_events(cfg: dict, pid: str, theme: str, data: dict | None = N
                     yield {"delta": ev["delta"]}
             if not text:
                 raise ValueError("LLM 未返回内容")
-        title, scenes = _sb_norm._parse_outline(text)
+        title, scenes = _sb_norm.parse_outline(text)
         if not scenes:
             raise ValueError("大纲里没解析出任何场次（每行需要 S01｜场名｜梗概 格式）")
         proj = load_story_project(pid)
@@ -175,7 +175,7 @@ def scene_script_stream_events(cfg: dict, pid: str, idx: int, data: dict | None 
                 {"role": "user", "content": ctx + "\n\n请写本场剧本。"},
             ]
             text = ""
-            for ev in _llm_stream_events(c, messages, data.get("temperature"), 4096,
+            for ev in llm_stream_events(c, messages, data.get("temperature"), 4096,
                                          effort=data.get("reasoning_effort")):
                 if "error" in ev:
                     yield {"error": ev["error"]}
@@ -280,7 +280,7 @@ def storyboard_stream_events(cfg: dict, pid: str, scene_id: str, data: dict | No
                "【承接上下文】上一场最后一镜结束状态：%s") % (
             scene.get("id"), scene.get("title"), scene.get("script"),
             assets_txt or "（空，全部新建）", spk_txt or "（空）",
-            _sb_norm._global_shot_no(proj), _sb_norm._last_end_state(proj) or "（这是第一场，自由开场）")
+            _sb_norm.global_shot_no(proj), _sb_norm.last_end_state(proj) or "（这是第一场，自由开场）")
         if c["provider"] == "mock":
             have_assets = any((proj.get("assets") or {}).get(g) for g in ("characters", "props", "scenes"))
             seed_assets = json.loads(json.dumps(MOCK_ASSETS)) if not have_assets else {}
@@ -309,7 +309,7 @@ def storyboard_stream_events(cfg: dict, pid: str, scene_id: str, data: dict | No
             for attempt in (1, 2):
                 text = ""
                 truncated = False
-                for ev in _llm_stream_events(c, messages, 0.4, 65536, effort=sb_effort,
+                for ev in llm_stream_events(c, messages, 0.4, 65536, effort=sb_effort,
                                              json_mode=(c["provider"] == "sensenova")):
                     if "error" in ev:
                         err = ev["error"]

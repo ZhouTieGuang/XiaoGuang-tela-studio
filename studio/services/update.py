@@ -24,7 +24,7 @@ from ..core.constants import TELA_REPO, TELA_UPDATE_API_BASE, TELA_UPDATE_ALLOWE
 from ..core.runtime import RT, log
 from . import tela_process as _tela_process
 from .models import video_stack_status, video_missing_error
-from .tela_process import start_serve, stop_serve, tela_health, _run_native
+from .tela_process import start_serve, stop_serve, tela_health, run_native
 
 # 升级前的“忙”检查回调：返回空串=空闲，非空=拒绝原因（legacy 注册 batch / 活跃生图任务检查）
 BUSY_CHECKERS = []
@@ -46,7 +46,7 @@ _UPDATE_LOCK = threading.RLock()
 _UPDATE_FETCH_LOCK = threading.Lock()
 _UPDATE_CHECK = {"checked_at": 0.0, "data": None, "error": "", "checking": False}
 _UPDATE_JOB = dict(UPDATE_JOB_INIT)
-_TELA_VERSION_CACHE = {"key": "", "version": ""}
+TELA_VERSION_CACHE = {"key": "", "version": ""}
 
 
 class UpdateError(Exception):
@@ -137,11 +137,11 @@ def tela_installed_version(cfg: dict, refresh: bool = False) -> str:
         key = "%s|%s|%s" % (os.path.abspath(path), st.st_size, st.st_mtime_ns)
     except OSError:
         return ""
-    if not refresh and _TELA_VERSION_CACHE.get("key") == key and _TELA_VERSION_CACHE.get("version"):
-        return _TELA_VERSION_CACHE["version"]
+    if not refresh and TELA_VERSION_CACHE.get("key") == key and TELA_VERSION_CACHE.get("version"):
+        return TELA_VERSION_CACHE["version"]
     ver = _run_exe_version(path)
     if ver:
-        _TELA_VERSION_CACHE.update(key=key, version=ver)
+        TELA_VERSION_CACHE.update(key=key, version=ver)
     return ver
 
 
@@ -185,7 +185,7 @@ def _tela_target_dir(cfg: dict) -> str:
 def _driver_cuda_version():
     """读取 nvidia-smi 驱动支持的最高 CUDA 版本，用于全新安装时选择 cu134 / cu128。"""
     try:
-        raw = _run_native(["nvidia-smi"], timeout=8)
+        raw = run_native(["nvidia-smi"], timeout=8)
     except Exception:
         return None
     m = re.search(r"CUDA(?:\s+UMD)?\s+Version:\s*(\d+)\.(\d+)", raw or "", re.I)
@@ -682,7 +682,7 @@ def _update_worker(cfg: dict, url: str, info: dict, install_dir: str):
             raise UpdateError("无法验证安装包内的 tela.exe --version（可能包损坏或缺少运行库）")
         if target and new_ver.lstrip("vV") != target:
             raise UpdateError("升级包版本不匹配：包内为 v%s，期望 v%s" % (new_ver, target))
-        _TELA_VERSION_CACHE.update(key="", version="")
+        TELA_VERSION_CACHE.update(key="", version="")
         cfg["tela_exe"] = exe_path
 
         if is_install:
@@ -757,7 +757,7 @@ def _update_worker(cfg: dict, url: str, info: dict, install_dir: str):
                     stop_serve(cfg, url)
                     _restore_backup(backup_dir, install_dir, entries)
                     rolled_back = True
-                    _TELA_VERSION_CACHE.update(key="", version="")
+                    TELA_VERSION_CACHE.update(key="", version="")
                     try:
                         start_serve(cfg, url)
                     except Exception:

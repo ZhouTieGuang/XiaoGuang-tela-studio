@@ -34,25 +34,25 @@ def _empty_story_project(pid="", name=""):
             "created_at": now, "updated_at": 0}
 
 
-def _valid_project_id(pid):
+def valid_project_id(pid):
     return bool(pid and _re.match(PROJECT_ID_RE, str(pid)))
 
 
-def _project_dir(pid):
+def project_dir(pid):
     return project_repo.project_dir(pid)
 
 
-def _project_path(pid):
+def project_path(pid):
     return project_repo.project_path(pid)
 
 
-def _read_project_raw(pid):
+def read_project_raw(pid):
     """读取项目落盘原文（含 revision/schema_version）；不存在/损坏返回 None。"""
     return project_repo.load(pid)
 
 
-def _project_summary(pid, raw=None):
-    d = raw if isinstance(raw, dict) else (_read_project_raw(pid) or {})
+def project_summary(pid, raw=None):
+    d = raw if isinstance(raw, dict) else (read_project_raw(pid) or {})
     scenes = d.get("scenes") if isinstance(d.get("scenes"), list) else []
     shots = 0
     for sc in scenes:
@@ -77,7 +77,7 @@ def _project_summary(pid, raw=None):
 
 
 def list_projects():
-    items = [_project_summary(pid) for pid in project_repo.list_ids()]
+    items = [project_summary(pid) for pid in project_repo.list_ids()]
     items.sort(key=lambda x: (x.get("updated_at") or 0, x.get("created_at") or 0), reverse=True)
     return items
 
@@ -90,7 +90,7 @@ def _read_active_project_id():
         return ""
 
 
-def _write_active_project(pid):
+def write_active_project(pid):
     try:
         os.makedirs(RT.projects_dir, exist_ok=True)
         tmp = RT.projects_active_path + ".tmp"
@@ -117,59 +117,59 @@ def active_project_id():
     """当前活动项目 id；没有就用已有项目或新建默认项目。"""
     os.makedirs(RT.projects_dir, exist_ok=True)
     pid = _read_active_project_id()
-    if _valid_project_id(pid) and project_repo.exists(pid):
+    if valid_project_id(pid) and project_repo.exists(pid):
         return pid
     items = list_projects()
     if items:
-        _write_active_project(items[0]["id"])
+        write_active_project(items[0]["id"])
         return items[0]["id"]
     proj = create_project("未命名项目")
-    _write_active_project(proj["id"])
+    write_active_project(proj["id"])
     return proj["id"]
 
 
 def set_active_project(pid):
     pid = str(pid or "").strip()
-    if not _valid_project_id(pid) or not project_repo.exists(pid):
+    if not valid_project_id(pid) or not project_repo.exists(pid):
         return False
-    _write_active_project(pid)
+    write_active_project(pid)
     return True
 
 
 def rename_project(pid, name):
     for _ in range(4):
-        raw = _read_project_raw(pid)
+        raw = read_project_raw(pid)
         if raw is None:
             return None
         new_name = str(name or "").strip()[:60] or str(raw.get("title") or "").strip() or "未命名项目"
         raw["name"] = new_name
         try:
             saved = project_repo.save(pid, raw, base_revision=int(raw.get("revision") or 0))
-            return _project_summary(pid, saved)
+            return project_summary(pid, saved)
         except project_repo.RevisionConflict:
             time.sleep(0.05)
-    return _project_summary(pid)
+    return project_summary(pid)
 
 
 def delete_project(pid):
     pid = str(pid or "").strip()
-    if not _valid_project_id(pid) or not os.path.isdir(_project_dir(pid)):
+    if not valid_project_id(pid) or not os.path.isdir(project_dir(pid)):
         return False, "项目不存在"
     was_active = _read_active_project_id() == pid
     project_repo.delete_dir(pid)
     if was_active:
         items = list_projects()
         if items:
-            _write_active_project(items[0]["id"])
+            write_active_project(items[0]["id"])
         else:
             proj = create_project("未命名项目")
-            _write_active_project(proj["id"])
+            write_active_project(proj["id"])
     return True, ""
 
 
 def load_story_project(pid=None) -> dict:
     pid = pid or active_project_id()
-    d = _read_project_raw(pid)
+    d = read_project_raw(pid)
     if isinstance(d, dict):
         scenes = d.get("scenes") if isinstance(d.get("scenes"), list) else []
         sid = str(d.get("style") or "").strip()

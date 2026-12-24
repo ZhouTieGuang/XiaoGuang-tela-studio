@@ -17,12 +17,12 @@ import time
 from urllib.parse import urlsplit
 
 from ..core.config import job_cfg_snapshot
-from ..core.runtime import _upstream_headers
+from ..core.runtime import upstream_headers
 from ..runtime.events import HUB
 from ..runtime.gpu import GPU_ARBITER
 from ..runtime.scheduler import SCHEDULER, JobCancelled, JobError
 from .archive import archive_fetch, archive_save_meta, auto_bind_archived_shot
-from .image_gen import _tela_http_json
+from .image_gen import tela_http_json
 from .tela_process import served_mode_error
 
 MAX_REFS = 9
@@ -256,7 +256,7 @@ def _fetch_preview_bytes(cfg: dict, tela_url: str, tela_id: str):
     parts = urlsplit(tela_url)
     conn = http.client.HTTPConnection(parts.hostname or "127.0.0.1", parts.port or 80, timeout=10)
     try:
-        conn.request("GET", "/v1/videos/%s/preview" % tela_id, headers=_upstream_headers(cfg))
+        conn.request("GET", "/v1/videos/%s/preview" % tela_id, headers=upstream_headers(cfg))
         resp = conn.getresponse()
         raw = resp.read()
         ctype = resp.getheader("Content-Type") or "image/jpeg"
@@ -365,7 +365,7 @@ def run_video_job(job: dict, ctx) -> dict:
                 body["first_frame"] = first_frame
             ctx.update(progress=3, stage="提交 Tela")
             try:
-                st, raw = _tela_http_json(tela_url, "POST", "/v1/videos", body, _upstream_headers(cfg), timeout=120)
+                st, raw = tela_http_json(tela_url, "POST", "/v1/videos", body, upstream_headers(cfg), timeout=120)
             except Exception as exc:
                 raise JobError("连不上 tela serve（%s）：%s" % (tela_url, exc), code="runtime_not_ready")
             try:
@@ -395,15 +395,15 @@ def run_video_job(job: dict, ctx) -> dict:
                     cancel_sent = True
                     # 尽力请求 Tela 取消；上游不支持时继续等它自己终态（仍持租约，避免并发抢显存）
                     try:
-                        _tela_http_json(tela_url, "DELETE", "/v1/videos/" + tela_id, None,
-                                        _upstream_headers(cfg), timeout=10)
+                        tela_http_json(tela_url, "DELETE", "/v1/videos/" + tela_id, None,
+                                        upstream_headers(cfg), timeout=10)
                     except Exception:
                         pass
                 if time.time() - t0 > 7200:
                     raise JobError("等待视频生成超时（120 分钟）", code="timeout")
                 try:
-                    st2, raw2 = _tela_http_json(tela_url, "GET", "/v1/videos/" + tela_id, None,
-                                                _upstream_headers(cfg), timeout=15)
+                    st2, raw2 = tela_http_json(tela_url, "GET", "/v1/videos/" + tela_id, None,
+                                                upstream_headers(cfg), timeout=15)
                 except Exception:
                     st2, raw2 = 0, b""
                 if st2 == 404:

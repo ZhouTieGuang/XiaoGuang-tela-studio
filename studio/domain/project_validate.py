@@ -12,7 +12,7 @@
 import re
 
 from .media import FRAME_GRID, PROJECT_ASPECT_INFO
-from .storyboard.normalize import _is_prev_tail_ref
+from .storyboard.normalize import is_prev_tail_ref
 from .storyboard.schema import ASSET_GROUP_KEYS, ASSET_PREFIX, ASSET_STATUSES, MAX_SHOT_REFS
 
 SHOT_ID_FULL_RE = re.compile(r"^SH\d{2,}$")
@@ -167,7 +167,7 @@ def validate_project(project, media_ids=None) -> dict:
                 slot = r.get("slot", j + 1)
                 if slot != j + 1:
                     err("%s refs[%d].slot=%r 不连续（应为 %d）" % (label, j, slot, j + 1))
-                if _is_prev_tail_ref(r):
+                if is_prev_tail_ref(r):
                     if tail_slot is not None:
                         err("%s 只能有一个 prev_tail 尾帧槽位" % label)
                     tail_slot = j + 1

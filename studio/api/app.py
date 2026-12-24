@@ -48,7 +48,7 @@ def install_proactor_reset_filter(loop) -> None:
 def _app_dir() -> str:
     """前端构建产物固定在代码目录 web/app（不随 STUDIO_ROOT 数据隔离而改变）。"""
     from ..core import paths as _paths
-    return str(_paths._CODE_ROOT / "web" / "app")
+    return str(_paths.CODE_ROOT / "web" / "app")
 
 
 def _should_proxy(path: str) -> bool:

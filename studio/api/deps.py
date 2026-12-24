@@ -16,7 +16,7 @@ from .errors import ApiError
 def require_project(pid: str) -> str:
     from ..services import story as story_service
     pid = str(pid or "").strip()
-    if not story_service._valid_project_id(pid) or story_service._read_project_raw(pid) is None:
+    if not story_service.valid_project_id(pid) or story_service.read_project_raw(pid) is None:
         raise ApiError(404, "project_not_found", "项目不存在：%s" % pid)
     return pid
 

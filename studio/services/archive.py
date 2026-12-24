@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from ..adapters.repos import media_repo
 from ..core import paths as _paths
 from ..core.constants import AUDIO_SOFT_FILTER
-from ..core.runtime import RT, log, valid_job_id, _write_json_atomic, _upstream_headers
+from ..core.runtime import RT, log, valid_job_id, write_json_atomic, upstream_headers
 from .image_store import image_paths, image_save
 from .jobs_store import jobs_load, jobs_patch_locked
 from .story import active_project_id, load_story_project, mutate_project
@@ -36,7 +36,7 @@ def archive_dir(cfg: dict) -> str:
 
 
 
-def _archive_paths(d: str, jid: str):
+def archive_paths(d: str, jid: str):
     return (
         os.path.join(d, jid + ".mp4"),
         os.path.join(d, jid + ".json"),
@@ -124,7 +124,7 @@ def archive_delete(cfg: dict, aid: str):
     if not valid_job_id(aid):
         return False, "not_found", "归档不存在：%s" % aid
     d = archive_dir(cfg)
-    mp4, jp, _poster = _archive_paths(d, aid)
+    mp4, jp, _poster = archive_paths(d, aid)
     jpg = archive_poster_path(d, aid)
     if not any(os.path.isfile(f) for f in (mp4, jp, jpg)):
         return False, "not_found", "归档不存在：%s" % aid
@@ -275,7 +275,7 @@ def _index_archived(cfg: dict, jid: str) -> None:
     """把归档成片登记进 studio.db 媒体索引（文件缺失则跳过；索引失败不影响归档）。"""
     try:
         d = archive_dir(cfg)
-        mp4, _, _ = _archive_paths(d, jid)
+        mp4, _, _ = archive_paths(d, jid)
         if not (os.path.isfile(mp4) and os.path.getsize(mp4) > 0):
             return
         meta = {}
@@ -299,7 +299,7 @@ def archive_save_meta(cfg: dict, jid: str, extra) -> None:
     if not valid_job_id(jid) or not isinstance(extra, dict):
         return
     d = archive_dir(cfg)
-    _, jp, _ = _archive_paths(d, jid)
+    _, jp, _ = archive_paths(d, jid)
     with ARCHIVE_META_LOCK:
         meta = {}
         if os.path.isfile(jp):
@@ -312,7 +312,7 @@ def archive_save_meta(cfg: dict, jid: str, extra) -> None:
             if v is not None and v != "":
                 meta[k] = v
         meta["archived_at"] = int(time.time())
-        _write_json_atomic(jp, meta, indent=2)
+        write_json_atomic(jp, meta, indent=2)
     _index_archived(cfg, jid)
 
 
@@ -327,7 +327,7 @@ def archive_fetch(cfg: dict, jid: str, tela_url: str, tela_id: str = "") -> dict
     if not valid_job_id(upstream_id):
         return {"ok": False, "error": "bad tela id"}
     d = archive_dir(cfg)
-    mp4, _, part = _archive_paths(d, jid)
+    mp4, _, part = archive_paths(d, jid)
     if os.path.isfile(mp4) and os.path.getsize(mp4) > 0:
         # 已归档也确保封面同步生成：批量任务/刷新后立即能显示封面
         jpg = archive_poster_path(d, jid)
@@ -345,7 +345,7 @@ def archive_fetch(cfg: dict, jid: str, tela_url: str, tela_id: str = "") -> dict
     try:
         parts = urlsplit(tela_url)
         conn = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=600)
-        conn.request("GET", "/v1/videos/%s/content" % upstream_id, headers=_upstream_headers(cfg))
+        conn.request("GET", "/v1/videos/%s/content" % upstream_id, headers=upstream_headers(cfg))
         resp = conn.getresponse()
         if resp.status != 200:
             body = resp.read(2000).decode("utf-8", "replace")
@@ -387,7 +387,7 @@ def archive_start(cfg: dict, jid: str, tela_url: str, meta=None, tela_id: str = 
     if not valid_job_id(jid):
         return {"ok": False, "error": "bad job id"}
     d = archive_dir(cfg)
-    mp4, _, _ = _archive_paths(d, jid)
+    mp4, _, _ = archive_paths(d, jid)
     if meta:
         try:
             archive_save_meta(cfg, jid, meta)
@@ -437,7 +437,7 @@ def archive_watcher(cfg: dict, tela_url: str):
                 parts = urlsplit(tela_url)
                 conn = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=8)
                 try:
-                    conn.request("GET", "/v1/videos?limit=100", headers=_upstream_headers(cfg))
+                    conn.request("GET", "/v1/videos?limit=100", headers=upstream_headers(cfg))
                     resp = conn.getresponse()
                     if resp.status == 200:
                         data = json.loads(resp.read().decode("utf-8", "replace") or "{}")
@@ -454,7 +454,7 @@ def archive_watcher(cfg: dict, tela_url: str):
                             except Exception:
                                 pass
                             d = archive_dir(cfg)
-                            mp4, _, _ = _archive_paths(d, jid)
+                            mp4, _, _ = archive_paths(d, jid)
                             jpg = archive_poster_path(d, jid)
                             if os.path.isfile(mp4) and os.path.getsize(mp4) > 0:
                                 if not (os.path.isfile(jpg) and os.path.getsize(jpg) > 0):

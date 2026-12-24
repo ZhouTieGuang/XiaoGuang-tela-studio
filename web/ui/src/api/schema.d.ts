@@ -1117,19 +1117,160 @@ export interface components {
     schemas: {
         /** BatchEnvelope */
         BatchEnvelope: {
-            /** Batch */
-            batch?: {
-                [key: string]: unknown;
-            } | null;
+            batch?: components["schemas"]["BatchModel"] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** BatchItemModel */
+        BatchItemModel: {
+            /** Key */
+            key: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Group
+             * @default
+             */
+            group: string;
+            /**
+             * Scene
+             * @default
+             */
+            scene: string;
+            /**
+             * Status
+             * @default
+             */
+            status: string;
+            /**
+             * Progress
+             * @default 0
+             */
+            progress: number;
+            /**
+             * Stage
+             * @default
+             */
+            stage: string;
+            /**
+             * Error
+             * @default
+             */
+            error: string;
+            /**
+             * Job
+             * @default
+             */
+            job: string;
+            /**
+             * Iid
+             * @default
+             */
+            iid: string;
+            /**
+             * Vid
+             * @default
+             */
+            vid: string;
+            /** Elapsed */
+            elapsed?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** BatchModel */
+        BatchModel: {
+            /**
+             * Kind
+             * @default
+             */
+            kind: string;
+            /**
+             * Project
+             * @default
+             */
+            project: string;
+            /**
+             * Scene
+             * @default
+             */
+            scene: string;
+            /**
+             * Status
+             * @default
+             */
+            status: string;
+            /** Items */
+            items?: components["schemas"]["BatchItemModel"][];
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+            /**
+             * Donecount
+             * @default 0
+             */
+            doneCount: number;
+            /**
+             * Failedcount
+             * @default 0
+             */
+            failedCount: number;
+            /**
+             * Skippedcount
+             * @default 0
+             */
+            skippedCount: number;
+            /**
+             * Processedcount
+             * @default 0
+             */
+            processedCount: number;
+            /**
+             * Skippedpre
+             * @default 0
+             */
+            skippedPre: number;
+            /**
+             * Skippednote
+             * @default
+             */
+            skippedNote: string;
+            /**
+             * Current
+             * @default
+             */
+            current: string;
+            /**
+             * Error
+             * @default
+             */
+            error: string;
+            /**
+             * Cancelrequested
+             * @default false
+             */
+            cancelRequested: boolean;
+            /**
+             * Job Id
+             * @default
+             */
+            job_id: string;
+            /** Startedat */
+            startedAt?: number | null;
+            /** Updatedat */
+            updatedAt?: number | null;
+            /** Finishedat */
+            finishedAt?: number | null;
         } & {
             [key: string]: unknown;
         };
         /** BatchStartResponse */
         BatchStartResponse: {
-            /** Batch */
-            batch?: {
-                [key: string]: unknown;
-            } | null;
+            batch?: components["schemas"]["BatchModel"] | null;
             /** Job Id */
             job_id?: string | null;
         } & {
@@ -1143,9 +1284,124 @@ export interface components {
         /** ImageJobListResponse */
         ImageJobListResponse: {
             /** Jobs */
-            jobs: {
+            jobs: components["schemas"]["ImageJobModel"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** ImageJobModel */
+        ImageJobModel: {
+            /** Id */
+            id: string;
+            /**
+             * Sched Id
+             * @default
+             */
+            sched_id: string;
+            /**
+             * Kind
+             * @default image
+             */
+            kind: string;
+            /**
+             * Status
+             * @default
+             */
+            status: string;
+            /**
+             * Progress
+             * @default 0
+             */
+            progress: number;
+            /**
+             * Stage
+             * @default
+             */
+            stage: string;
+            /**
+             * Createdat
+             * @default 0
+             */
+            createdAt: number;
+            /**
+             * Updatedat
+             * @default 0
+             */
+            updatedAt: number;
+            /** Owner */
+            owner?: {
                 [key: string]: unknown;
-            }[];
+            } | null;
+            /**
+             * Prompt
+             * @default
+             */
+            prompt: string;
+            /**
+             * Size
+             * @default
+             */
+            size: string;
+            /** Seed */
+            seed?: unknown;
+            /** Steps */
+            steps?: unknown;
+            /**
+             * Provider
+             * @default
+             */
+            provider: string;
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /**
+             * Requested Refs
+             * @default 0
+             */
+            requested_refs: number;
+            /**
+             * Refs Used
+             * @default 0
+             */
+            refs_used: number;
+            /** Elapsed */
+            elapsed?: number | null;
+            /**
+             * Error
+             * @default
+             */
+            error: string;
+            result?: components["schemas"]["ImageJobResult"] | null;
+            /** Bound */
+            bound?: unknown;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ImageJobResult */
+        ImageJobResult: {
+            /** Iid */
+            iid?: string | null;
+            /** Id */
+            id?: string | null;
+            /** W */
+            w?: number | null;
+            /** H */
+            h?: number | null;
+            /** Size */
+            size?: string | null;
+            /** Seed */
+            seed?: unknown;
+            /** Model */
+            model?: string | null;
+            /** Elapsed */
+            elapsed?: number | null;
+            /** Refs Used */
+            refs_used?: number | null;
+            /** Bind Error */
+            bind_error?: string | null;
+            /** Bound */
+            bound?: unknown;
         } & {
             [key: string]: unknown;
         };
@@ -1153,10 +1409,7 @@ export interface components {
         ImageJobSubmitResponse: {
             /** Job Id */
             job_id?: string | null;
-            /** Job */
-            job: {
-                [key: string]: unknown;
-            };
+            job: components["schemas"]["ImageJobModel"];
             /** Provider */
             provider?: string | null;
             /**
@@ -1169,19 +1422,14 @@ export interface components {
         };
         /** JobEnvelope */
         JobEnvelope: {
-            /** Job */
-            job: {
-                [key: string]: unknown;
-            };
+            job: components["schemas"]["JobModel"];
         } & {
             [key: string]: unknown;
         };
         /** JobListResponse */
         JobListResponse: {
             /** Jobs */
-            jobs: {
-                [key: string]: unknown;
-            }[];
+            jobs: components["schemas"]["JobModel"][];
             /** Total */
             total: number;
             /** Stats */
@@ -1191,14 +1439,137 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * JobModel
+         * @description 调度器任务公开视图（scheduler.public_job 已剔除 payload）或旧视频任务记录。
+         */
+        JobModel: {
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @default
+             */
+            kind: string;
+            /**
+             * Status
+             * @default
+             */
+            status: string;
+            /**
+             * Progress
+             * @default 0
+             */
+            progress: number;
+            /**
+             * Stage
+             * @default
+             */
+            stage: string;
+            /**
+             * Priority
+             * @default 0
+             */
+            priority: number;
+            /**
+             * Resource
+             * @default
+             */
+            resource: string;
+            /**
+             * Lane
+             * @default
+             */
+            lane: string;
+            /**
+             * Parent Id
+             * @default
+             */
+            parent_id: string;
+            /**
+             * Attempts
+             * @default 0
+             */
+            attempts: number;
+            /**
+             * Legacy Id
+             * @default
+             */
+            legacy_id: string;
+            /**
+             * Idempotency Key
+             * @default
+             */
+            idempotency_key: string;
+            /**
+             * Single Flight Key
+             * @default
+             */
+            single_flight_key: string;
+            /** Error */
+            error?: unknown;
+            /** Result */
+            result?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Created At
+             * @default 0
+             */
+            created_at: number;
+            /**
+             * Started At
+             * @default 0
+             */
+            started_at: number;
+            /**
+             * Finished At
+             * @default 0
+             */
+            finished_at: number;
+            /**
+             * Source
+             * @default
+             */
+            source: string;
+            /** Createdat */
+            createdAt?: number | null;
+            /** Updatedat */
+            updatedAt?: number | null;
+            /** Prompt */
+            prompt?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Size */
+            size?: string | null;
+            /** Frames */
+            frames?: number | null;
+            /** Seed */
+            seed?: unknown;
+            /** Poster */
+            poster?: string | null;
+            /** Elapsed */
+            elapsed?: unknown;
+            /** Archived */
+            archived?: boolean | null;
+            /** Bound */
+            bound?: unknown;
+            /** First Frame */
+            first_frame?: boolean | null;
+            /** Owner */
+            owner?: {
+                [key: string]: unknown;
+            } | null;
+            /** Job Id */
+            job_id?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** ValidationEnvelope */
         ValidationEnvelope: {
             /** Revision */
             revision?: unknown;
-            /** Validation */
-            validation: {
-                [key: string]: unknown;
-            };
+            validation: components["schemas"]["ValidationResultModel"];
         } & {
             [key: string]: unknown;
         };
@@ -1215,14 +1586,105 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /** ValidationResultModel */
+        ValidationResultModel: {
+            /** Ok */
+            ok: boolean;
+            /** Errors */
+            errors?: unknown[];
+            /** Warnings */
+            warnings?: unknown[];
+        } & {
+            [key: string]: unknown;
+        };
         /** VideoJobListResponse */
         VideoJobListResponse: {
             /** Jobs */
-            jobs: {
-                [key: string]: unknown;
-            }[];
+            jobs: components["schemas"]["VideoJobModel"][];
             /** Updated At */
             updated_at: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** VideoJobModel */
+        VideoJobModel: {
+            /** Id */
+            id: string;
+            /**
+             * Job Id
+             * @default
+             */
+            job_id: string;
+            /**
+             * Createdat
+             * @default 0
+             */
+            createdAt: number;
+            /**
+             * Prompt
+             * @default
+             */
+            prompt: string;
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /**
+             * Size
+             * @default
+             */
+            size: string;
+            /**
+             * Frames
+             * @default 0
+             */
+            frames: number;
+            /** Seed */
+            seed?: unknown;
+            /**
+             * Status
+             * @default
+             */
+            status: string;
+            /**
+             * Progress
+             * @default 0
+             */
+            progress: number;
+            /**
+             * Stage
+             * @default
+             */
+            stage: string;
+            /** Error */
+            error?: string | null;
+            /**
+             * Poster
+             * @default
+             */
+            poster: string;
+            /** Elapsed */
+            elapsed?: number | null;
+            /**
+             * Archived
+             * @default false
+             */
+            archived: boolean;
+            /**
+             * Bound
+             * @default false
+             */
+            bound: boolean;
+            /**
+             * First Frame
+             * @default false
+             */
+            first_frame: boolean;
+            /** Owner */
+            owner?: {
+                [key: string]: unknown;
+            } | null;
         } & {
             [key: string]: unknown;
         };
@@ -1230,10 +1692,7 @@ export interface components {
         VideoJobSubmitResponse: {
             /** Job Id */
             job_id: string;
-            /** Job */
-            job: {
-                [key: string]: unknown;
-            };
+            job: components["schemas"]["VideoJobModel"];
         } & {
             [key: string]: unknown;
         };

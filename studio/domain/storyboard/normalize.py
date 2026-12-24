@@ -113,7 +113,7 @@ def mock_scene_storyboard(scene, assets, speakers):
     ]
     return shots
 
-def _parse_outline(text):
+def parse_outline(text):
     """解析大纲文本 -> (标题, scenes[])。"""
     title = ""
     scenes = []
@@ -133,7 +133,7 @@ def _parse_outline(text):
     return title, scenes
 
 
-def _global_shot_no(proj):
+def global_shot_no(proj):
     mx = 0
     for sc in proj.get("scenes", []) if isinstance(proj.get("scenes"), list) else []:
         for s in sc.get("shots", []) if isinstance(sc, dict) and isinstance(sc.get("shots"), list) else []:
@@ -143,7 +143,7 @@ def _global_shot_no(proj):
     return mx
 
 
-def _last_end_state(proj):
+def last_end_state(proj):
     for sc in reversed(proj.get("scenes", []) if isinstance(proj.get("scenes"), list) else []):
         if isinstance(sc, dict) and isinstance(sc.get("shots"), list):
             for s in reversed(sc["shots"]):
@@ -152,7 +152,7 @@ def _last_end_state(proj):
     return ""
 
 
-def _merge_assets(assets, raw_assets, proj=None, normalize_prompt=None):
+def merge_assets(assets, raw_assets, proj=None, normalize_prompt=None):
     """把 LLM 返回的资产合并进全局资产库（已有编号不动），返回新增编号列表。"""
     norm = normalize_prompt or _default_normalize_prompt
     added = []
@@ -179,7 +179,7 @@ def _merge_assets(assets, raw_assets, proj=None, normalize_prompt=None):
     return added
 
 
-def _merge_speakers(speakers, raw_speakers):
+def merge_speakers(speakers, raw_speakers):
     added = []
     have = {s.get("id") for s in speakers if isinstance(s, dict)}
     for s in raw_speakers if isinstance(raw_speakers, list) else []:
@@ -194,7 +194,7 @@ def _merge_speakers(speakers, raw_speakers):
     return added
 
 
-def _is_prev_tail_ref(r) -> bool:
+def is_prev_tail_ref(r) -> bool:
     if not isinstance(r, dict):
         return False
     if str(r.get("type") or "").strip().lower() == "prev_tail":
@@ -202,7 +202,7 @@ def _is_prev_tail_ref(r) -> bool:
     return str(r.get("asset") or "").strip().upper().startswith("TAIL_")
 
 
-def _renumber_scene_shots(raw_shots, start_no):
+def renumber_scene_shots(raw_shots, start_no):
     items, mapping, n = [], {}, start_no
     for s in raw_shots:
         if not isinstance(s, dict):
@@ -222,7 +222,7 @@ def _renumber_scene_shots(raw_shots, start_no):
             continue
         new_refs = []
         for r in refs:
-            if not _is_prev_tail_ref(r):
+            if not is_prev_tail_ref(r):
                 new_refs.append(r)
                 continue
             r2 = dict(r)
@@ -292,7 +292,7 @@ def _clean_assets(assets, issues, proj=None, normalize_prompt=None):
     return out, codes
 
 
-def _build_asset_map(assets):
+def build_asset_map(assets):
     """asset code -> (group, asset)，供分镜从资产库统一提取外观描述。"""
     amap = {}
     if not isinstance(assets, dict):
@@ -455,7 +455,7 @@ def _bind_speaker_lines(prompt, refs, asset_map, speakers, dialogue):
         if not code:
             continue
         for r in refs or []:
-            if not isinstance(r, dict) or _is_prev_tail_ref(r):
+            if not isinstance(r, dict) or is_prev_tail_ref(r):
                 continue
             if str(r.get("asset") or "").strip().upper() != code:
                 continue
@@ -517,7 +517,7 @@ def _bind_speaker_lines(prompt, refs, asset_map, speakers, dialogue):
     return prompt
 
 
-def _compose_prompt_with_assets(prompt, refs, asset_map, speakers=None, dialogue=None):
+def compose_prompt_with_assets(prompt, refs, asset_map, speakers=None, dialogue=None):
     """分镜提示词只保留 LLM/用户写的正文四段，角色外观段统一由资产库生成并覆盖旧内容。"""
     defs, rets = _subject_sections(refs or [], asset_map or {})
     bodies = _split_prompt_sections(prompt)
@@ -537,7 +537,7 @@ def _compose_prompt_with_assets(prompt, refs, asset_map, speakers=None, dialogue
 
 def refresh_project_shot_prompts(proj):
     """按当前资产库与说话人表重算项目内所有分镜的外观段/台词锚点，返回改动镜数。"""
-    asset_map = _build_asset_map(proj.get("assets") if isinstance(proj, dict) else {})
+    asset_map = build_asset_map(proj.get("assets") if isinstance(proj, dict) else {})
     speaker_table = proj.get("speakers") if isinstance(proj, dict) else []
     changed = 0
     for sc in proj.get("scenes") or []:
@@ -547,7 +547,7 @@ def refresh_project_shot_prompts(proj):
             if not isinstance(s, dict):
                 continue
             old = str(s.get("prompt") or "")
-            new = _compose_prompt_with_assets(old, s.get("refs") or [], asset_map,
+            new = compose_prompt_with_assets(old, s.get("refs") or [], asset_map,
                                               speakers=speaker_table,
                                               dialogue=s.get("dialogue") or [])
             if new != old:
@@ -578,7 +578,7 @@ def _clean_shot(s, idx, asset_codes, speaker_ids, issues, prev_sid=None, asset_m
     for i, r in enumerate(raw_refs[:MAX_SHOT_REFS]):
         if not isinstance(r, dict):
             continue
-        if _is_prev_tail_ref(r):
+        if is_prev_tail_ref(r):
             if tail_seen:
                 issues.append("%s 只能有一个 prev_tail 尾帧槽位" % sid)
                 continue
@@ -630,7 +630,7 @@ def _clean_shot(s, idx, asset_codes, speaker_ids, issues, prev_sid=None, asset_m
             issues.append("%s 说话人 %s 不在全局说话人表中" % (sid, sp))
         speakers.append({"speaker": sp, "text": str(d.get("text") or "").strip()[:120]})
     raw_prompt = str(s.get("prompt") or "").strip()
-    prompt = _compose_prompt_with_assets(raw_prompt, refs, asset_map or {},
+    prompt = compose_prompt_with_assets(raw_prompt, refs, asset_map or {},
                                          speakers=speaker_table, dialogue=speakers)
     pos = -1
     for sec in PROMPT_SECTIONS:
@@ -704,7 +704,7 @@ def _clean_shot(s, idx, asset_codes, speaker_ids, issues, prev_sid=None, asset_m
     }
 
 
-def _build_storyboard_project(raw, proj=None, normalize_prompt=None):
+def build_storyboard_project(raw, proj=None, normalize_prompt=None):
     """LLM 原始 JSON -> 清洗后的项目结构（就地修复能修的，其余记为 issue）。"""
     if not isinstance(raw, dict):
         raise ValueError("输出不是 JSON 对象")
@@ -725,7 +725,7 @@ def _build_storyboard_project(raw, proj=None, normalize_prompt=None):
     if not speaker_ids:
         issues.append("speakers 全局说话人表为空（有台词时会校验不过）")
     assets, codes = _clean_assets(raw.get("assets"), issues, proj, normalize_prompt=normalize_prompt)
-    asset_map = _build_asset_map(assets)
+    asset_map = build_asset_map(assets)
     shots, seen_ids, prev_sid = [], set(), None
     for i, s in enumerate(shots_raw[:60]):
         if not isinstance(s, dict):

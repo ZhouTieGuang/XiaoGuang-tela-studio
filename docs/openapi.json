@@ -3349,33 +3349,245 @@
           "batch": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/BatchModel"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Batch"
+            ]
           }
         },
         "additionalProperties": true,
         "type": "object",
         "title": "BatchEnvelope"
       },
-      "BatchStartResponse": {
+      "BatchItemModel": {
         "properties": {
-          "batch": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "default": ""
+          },
+          "group": {
+            "type": "string",
+            "title": "Group",
+            "default": ""
+          },
+          "scene": {
+            "type": "string",
+            "title": "Scene",
+            "default": ""
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": ""
+          },
+          "progress": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Progress",
+            "default": 0
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage",
+            "default": ""
+          },
+          "error": {
+            "type": "string",
+            "title": "Error",
+            "default": ""
+          },
+          "job": {
+            "type": "string",
+            "title": "Job",
+            "default": ""
+          },
+          "iid": {
+            "type": "string",
+            "title": "Iid",
+            "default": ""
+          },
+          "vid": {
+            "type": "string",
+            "title": "Vid",
+            "default": ""
+          },
+          "elapsed": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "integer"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Batch"
+            "title": "Elapsed"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "title": "BatchItemModel"
+      },
+      "BatchModel": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "default": ""
+          },
+          "project": {
+            "type": "string",
+            "title": "Project",
+            "default": ""
+          },
+          "scene": {
+            "type": "string",
+            "title": "Scene",
+            "default": ""
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": ""
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BatchItemModel"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "default": 0
+          },
+          "doneCount": {
+            "type": "integer",
+            "title": "Donecount",
+            "default": 0
+          },
+          "failedCount": {
+            "type": "integer",
+            "title": "Failedcount",
+            "default": 0
+          },
+          "skippedCount": {
+            "type": "integer",
+            "title": "Skippedcount",
+            "default": 0
+          },
+          "processedCount": {
+            "type": "integer",
+            "title": "Processedcount",
+            "default": 0
+          },
+          "skippedPre": {
+            "type": "integer",
+            "title": "Skippedpre",
+            "default": 0
+          },
+          "skippedNote": {
+            "type": "string",
+            "title": "Skippednote",
+            "default": ""
+          },
+          "current": {
+            "type": "string",
+            "title": "Current",
+            "default": ""
+          },
+          "error": {
+            "type": "string",
+            "title": "Error",
+            "default": ""
+          },
+          "cancelRequested": {
+            "type": "boolean",
+            "title": "Cancelrequested",
+            "default": false
+          },
+          "job_id": {
+            "type": "string",
+            "title": "Job Id",
+            "default": ""
+          },
+          "startedAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Startedat"
+          },
+          "updatedAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updatedat"
+          },
+          "finishedAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finishedat"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "title": "BatchModel"
+      },
+      "BatchStartResponse": {
+        "properties": {
+          "batch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BatchModel"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "job_id": {
             "anyOf": [
@@ -3410,8 +3622,7 @@
         "properties": {
           "jobs": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/ImageJobModel"
             },
             "type": "array",
             "title": "Jobs"
@@ -3423,6 +3634,247 @@
           "jobs"
         ],
         "title": "ImageJobListResponse"
+      },
+      "ImageJobModel": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "sched_id": {
+            "type": "string",
+            "title": "Sched Id",
+            "default": ""
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "default": "image"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": ""
+          },
+          "progress": {
+            "type": "integer",
+            "title": "Progress",
+            "default": 0
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage",
+            "default": ""
+          },
+          "createdAt": {
+            "type": "integer",
+            "title": "Createdat",
+            "default": 0
+          },
+          "updatedAt": {
+            "type": "integer",
+            "title": "Updatedat",
+            "default": 0
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner"
+          },
+          "prompt": {
+            "type": "string",
+            "title": "Prompt",
+            "default": ""
+          },
+          "size": {
+            "type": "string",
+            "title": "Size",
+            "default": ""
+          },
+          "seed": {
+            "title": "Seed"
+          },
+          "steps": {
+            "title": "Steps"
+          },
+          "provider": {
+            "type": "string",
+            "title": "Provider",
+            "default": ""
+          },
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "default": ""
+          },
+          "requested_refs": {
+            "type": "integer",
+            "title": "Requested Refs",
+            "default": 0
+          },
+          "refs_used": {
+            "type": "integer",
+            "title": "Refs Used",
+            "default": 0
+          },
+          "elapsed": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed"
+          },
+          "error": {
+            "type": "string",
+            "title": "Error",
+            "default": ""
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImageJobResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bound": {
+            "title": "Bound"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "ImageJobModel"
+      },
+      "ImageJobResult": {
+        "properties": {
+          "iid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Iid"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "w": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "W"
+          },
+          "h": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "H"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          },
+          "seed": {
+            "title": "Seed"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "elapsed": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed"
+          },
+          "refs_used": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refs Used"
+          },
+          "bind_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bind Error"
+          },
+          "bound": {
+            "title": "Bound"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "title": "ImageJobResult"
       },
       "ImageJobSubmitResponse": {
         "properties": {
@@ -3438,9 +3890,7 @@
             "title": "Job Id"
           },
           "job": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Job"
+            "$ref": "#/components/schemas/ImageJobModel"
           },
           "provider": {
             "anyOf": [
@@ -3469,9 +3919,7 @@
       "JobEnvelope": {
         "properties": {
           "job": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Job"
+            "$ref": "#/components/schemas/JobModel"
           }
         },
         "additionalProperties": true,
@@ -3485,8 +3933,7 @@
         "properties": {
           "jobs": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/JobModel"
             },
             "type": "array",
             "title": "Jobs"
@@ -3510,15 +3957,254 @@
         ],
         "title": "JobListResponse"
       },
+      "JobModel": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "default": ""
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": ""
+          },
+          "progress": {
+            "type": "integer",
+            "title": "Progress",
+            "default": 0
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage",
+            "default": ""
+          },
+          "priority": {
+            "type": "integer",
+            "title": "Priority",
+            "default": 0
+          },
+          "resource": {
+            "type": "string",
+            "title": "Resource",
+            "default": ""
+          },
+          "lane": {
+            "type": "string",
+            "title": "Lane",
+            "default": ""
+          },
+          "parent_id": {
+            "type": "string",
+            "title": "Parent Id",
+            "default": ""
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts",
+            "default": 0
+          },
+          "legacy_id": {
+            "type": "string",
+            "title": "Legacy Id",
+            "default": ""
+          },
+          "idempotency_key": {
+            "type": "string",
+            "title": "Idempotency Key",
+            "default": ""
+          },
+          "single_flight_key": {
+            "type": "string",
+            "title": "Single Flight Key",
+            "default": ""
+          },
+          "error": {
+            "title": "Error"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "created_at": {
+            "type": "integer",
+            "title": "Created At",
+            "default": 0
+          },
+          "started_at": {
+            "type": "integer",
+            "title": "Started At",
+            "default": 0
+          },
+          "finished_at": {
+            "type": "integer",
+            "title": "Finished At",
+            "default": 0
+          },
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "default": ""
+          },
+          "createdAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Createdat"
+          },
+          "updatedAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updatedat"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          },
+          "frames": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frames"
+          },
+          "seed": {
+            "title": "Seed"
+          },
+          "poster": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poster"
+          },
+          "elapsed": {
+            "title": "Elapsed"
+          },
+          "archived": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived"
+          },
+          "bound": {
+            "title": "Bound"
+          },
+          "first_frame": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Frame"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "JobModel",
+        "description": "调度器任务公开视图（scheduler.public_job 已剔除 payload）或旧视频任务记录。"
+      },
       "ValidationEnvelope": {
         "properties": {
           "revision": {
             "title": "Revision"
           },
           "validation": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Validation"
+            "$ref": "#/components/schemas/ValidationResultModel"
           }
         },
         "additionalProperties": true,
@@ -3568,12 +4254,35 @@
         ],
         "title": "ValidationError"
       },
+      "ValidationResultModel": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "errors": {
+            "items": {},
+            "type": "array",
+            "title": "Errors"
+          },
+          "warnings": {
+            "items": {},
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "title": "ValidationResultModel"
+      },
       "VideoJobListResponse": {
         "properties": {
           "jobs": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/VideoJobModel"
             },
             "type": "array",
             "title": "Jobs"
@@ -3591,6 +4300,125 @@
         ],
         "title": "VideoJobListResponse"
       },
+      "VideoJobModel": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "job_id": {
+            "type": "string",
+            "title": "Job Id",
+            "default": ""
+          },
+          "createdAt": {
+            "type": "integer",
+            "title": "Createdat",
+            "default": 0
+          },
+          "prompt": {
+            "type": "string",
+            "title": "Prompt",
+            "default": ""
+          },
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "default": ""
+          },
+          "size": {
+            "type": "string",
+            "title": "Size",
+            "default": ""
+          },
+          "frames": {
+            "type": "integer",
+            "title": "Frames",
+            "default": 0
+          },
+          "seed": {
+            "title": "Seed"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": ""
+          },
+          "progress": {
+            "type": "integer",
+            "title": "Progress",
+            "default": 0
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage",
+            "default": ""
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "poster": {
+            "type": "string",
+            "title": "Poster",
+            "default": ""
+          },
+          "elapsed": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed"
+          },
+          "archived": {
+            "type": "boolean",
+            "title": "Archived",
+            "default": false
+          },
+          "bound": {
+            "type": "boolean",
+            "title": "Bound",
+            "default": false
+          },
+          "first_frame": {
+            "type": "boolean",
+            "title": "First Frame",
+            "default": false
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "VideoJobModel"
+      },
       "VideoJobSubmitResponse": {
         "properties": {
           "job_id": {
@@ -3598,9 +4426,7 @@
             "title": "Job Id"
           },
           "job": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Job"
+            "$ref": "#/components/schemas/VideoJobModel"
           }
         },
         "additionalProperties": true,

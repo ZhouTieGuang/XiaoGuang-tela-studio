@@ -2,6 +2,7 @@
 """媒体（图片/成片档案/合成）资源面。"""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -9,6 +10,16 @@ import time
 from fastapi import APIRouter, Body, Query
 from fastapi.responses import FileResponse
 
+from ...adapters.repos import media_repo
+from ...core.config import job_cfg_snapshot
+from ...domain.compose_plan import compose_scope_exists, normalize_compose_scope
+from ...runtime import workers as runtime_workers
+from ...runtime.events import HUB
+from ...runtime.scheduler import SCHEDULER
+from ...services import archive as archive_service
+from ...services import compose as compose_service
+from ...services import image_store
+from ...services import story as story_service
 from .. import context
 from ..errors import ApiError
 from ..deps import require_project as _require_project
@@ -19,15 +30,13 @@ router = APIRouter(tags=["media"])
 # ---------- 生成图片 ----------
 @router.get("/images")
 def list_images():
-    from ...services.image_store import images_list, images_dir
     cfg = context.cfg()
-    return {"images": images_list(cfg), "dir": images_dir(cfg)}
+    return {"images": image_store.images_list(cfg), "dir": image_store.images_dir(cfg)}
 
 
 @router.delete("/images/{iid}")
 def delete_image(iid: str):
-    from ...services.image_store import delete_image as _delete
-    ok, err = _delete(context.cfg(), str(iid or "").strip())
+    ok, err = image_store.delete_image(context.cfg(), str(iid or "").strip())
     if not ok:
         status = 404 if "不存在" in str(err or "") or "找不到" in str(err or "") else 409
         raise ApiError(status, "image_delete_failed", str(err or "删除失败"))
@@ -36,8 +45,7 @@ def delete_image(iid: str):
 
 @router.get("/images/{iid}/file")
 def image_file(iid: str, variant: str = Query("")):
-    from ...services.image_store import image_paths
-    png, _meta_json, _part = image_paths(context.cfg(), str(iid or "").strip())
+    png, _meta_json, _part = image_store.image_paths(context.cfg(), str(iid or "").strip())
     jpg = os.path.splitext(png)[0] + ".jpg"
     p = jpg if (variant == "jpg" and os.path.isfile(jpg)) else png
     if not (os.path.isfile(p) and os.path.getsize(p) > 0):
@@ -52,14 +60,12 @@ def image_file(iid: str, variant: str = Query("")):
 # ---------- 媒体表（P2 media 索引） ----------
 @router.get("/media")
 def list_media(kind: str = Query(""), project_id: str = Query(""), include_deleted: bool = Query(False)):
-    from ...adapters.repos.media_repo import list_media as _list
-    return {"media": _list(kind=kind, project_id=project_id, include_deleted=include_deleted)}
+    return {"media": media_repo.list_media(kind=kind, project_id=project_id, include_deleted=include_deleted)}
 
 
 @router.get("/media/{mid}")
 def get_media(mid: str):
-    from ...adapters.repos.media_repo import get as _get
-    m = _get(str(mid or "").strip())
+    m = media_repo.get(str(mid or "").strip())
     if not m:
         raise ApiError(404, "media_not_found", "媒体不存在：%s" % mid)
     return {"media": m}
@@ -79,8 +85,7 @@ def _media_file_response(rel_path: str, label: str):
 
 @router.get("/media/{mid}/file")
 def media_file(mid: str):
-    from ...adapters.repos.media_repo import get as _get
-    m = _get(str(mid or "").strip())
+    m = media_repo.get(str(mid or "").strip())
     if not m:
         raise ApiError(404, "media_not_found", "媒体不存在：%s" % mid)
     return _media_file_response(str(m.get("file_path") or m.get("path") or ""), "媒体 %s" % mid)
@@ -88,8 +93,7 @@ def media_file(mid: str):
 
 @router.get("/media/{mid}/poster")
 def media_poster(mid: str):
-    from ...adapters.repos.media_repo import get as _get
-    m = _get(str(mid or "").strip())
+    m = media_repo.get(str(mid or "").strip())
     if not m:
         raise ApiError(404, "media_not_found", "媒体不存在：%s" % mid)
     return _media_file_response(str(m.get("poster_path") or ""), "媒体 %s 封面" % mid)
@@ -98,24 +102,21 @@ def media_poster(mid: str):
 # ---------- 成片档案 ----------
 @router.get("/archive")
 def list_archive():
-    from ...services.archive import archive_list, archive_dir
     cfg = context.cfg()
-    items = archive_list(cfg)
-    return {"archive": items, "data": items, "dir": archive_dir(cfg)}
+    items = archive_service.archive_list(cfg)
+    return {"archive": items, "data": items, "dir": archive_service.archive_dir(cfg)}
 
 
-def _archive_paths(cfg: dict, aid: str):
-    from ...services.archive import _archive_paths as ap, archive_dir
+def archive_paths(cfg: dict, aid: str):
     aid = str(aid or "").strip()
     if not aid.replace("-", "").replace("_", "").isalnum():
         raise ApiError(400, "bad_id", "bad archive id")
-    return ap(archive_dir(cfg), aid)
+    return archive_service.archive_paths(archive_service.archive_dir(cfg), aid)
 
 
 @router.get("/archive/{aid}/meta")
 def archive_meta(aid: str):
-    import json
-    mp4, jp, _poster = _archive_paths(context.cfg(), aid)
+    mp4, jp, _poster = archive_paths(context.cfg(), aid)
     meta = {}
     if os.path.isfile(jp):
         try:
@@ -128,10 +129,9 @@ def archive_meta(aid: str):
 
 @router.post("/archive/{aid}")
 def archive_start(aid: str, body: dict | None = Body(default=None)):
-    from ...services.archive import archive_start as _start
     cfg = context.cfg()
     data = body if isinstance(body, dict) else {}
-    res = _start(cfg, str(aid or "").strip(), context.tela_url(), data)
+    res = archive_service.archive_start(cfg, str(aid or "").strip(), context.tela_url(), data)
     if isinstance(res, dict) and res.get("ok") is False:
         raise ApiError(502, "archive_failed", str(res.get("error") or "归档失败"), res)
     return res
@@ -139,8 +139,7 @@ def archive_start(aid: str, body: dict | None = Body(default=None)):
 
 @router.delete("/archive/{aid}")
 def archive_delete(aid: str):
-    from ...services.archive import archive_delete as _delete
-    ok, code, msg = _delete(context.cfg(), str(aid or "").strip())
+    ok, code, msg = archive_service.archive_delete(context.cfg(), str(aid or "").strip())
     if not ok:
         raise ApiError(409 if code == "in_use" else 404, code, msg)
     return {"ok": True, "id": aid}
@@ -148,7 +147,7 @@ def archive_delete(aid: str):
 
 @router.get("/archive/{aid}/video")
 def archive_video(aid: str):
-    mp4, _jp, _poster = _archive_paths(context.cfg(), aid)
+    mp4, _jp, _poster = archive_paths(context.cfg(), aid)
     if not (os.path.isfile(mp4) and os.path.getsize(mp4) > 0):
         raise ApiError(404, "archive_not_found", "not archived")
     return FileResponse(mp4, media_type="video/mp4", headers={"Cache-Control": "no-store"})
@@ -156,12 +155,11 @@ def archive_video(aid: str):
 
 @router.get("/archive/{aid}/poster")
 def archive_poster(aid: str):
-    from ...services.archive import archive_poster_gen, archive_poster_path, archive_dir
     cfg = context.cfg()
-    _mp4, _jp, _poster = _archive_paths(cfg, aid)
-    jpg = archive_poster_path(archive_dir(cfg), aid)
+    _mp4, _jp, _poster = archive_paths(cfg, aid)
+    jpg = archive_service.archive_poster_path(archive_service.archive_dir(cfg), aid)
     if not (os.path.isfile(jpg) and os.path.getsize(jpg) > 0):
-        archive_poster_gen(cfg, aid)
+        archive_service.archive_poster_gen(cfg, aid)
     if not (os.path.isfile(jpg) and os.path.getsize(jpg) > 0):
         raise ApiError(404, "poster_unavailable", "poster unavailable")
     return FileResponse(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
@@ -169,70 +167,57 @@ def archive_poster(aid: str):
 
 # ---------- 合成 ----------
 def _norm_scope(val) -> str:
-    from ...domain.compose_plan import normalize_compose_scope
     return normalize_compose_scope(val)
 
 
 @router.get("/projects/{pid}/compose")
 def get_compose(pid: str, scope: str = Query("all")):
-    from ...services.compose import compose_snapshot
     _require_project(pid)
     sc = _norm_scope(scope)
     if not sc:
         raise ApiError(400, "bad_scope", "scope 参数不合法")
-    return compose_snapshot(context.cfg(), pid, sc)
+    return compose_service.compose_snapshot(context.cfg(), pid, sc)
 
 
 @router.delete("/projects/{pid}/compose")
 def delete_compose(pid: str, scope: str = Query("all")):
-    from ...services.compose import (COMPOSE_LOCK, COMPOSE_RUNNING, _compose_ass, _compose_final,
-                                    _compose_poster, _compose_srt, _compose_state_path,
-                                    compose_scope_dir, compose_snapshot)
-    from ...domain.compose_plan import compose_scope_exists
-    from ...services.story import load_story_project, normalize_story_project
     _require_project(pid)
     sc = _norm_scope(scope)
     if not sc:
         raise ApiError(400, "bad_scope", "scope 参数不合法")
-    proj = normalize_story_project(load_story_project(pid))
+    proj = story_service.normalize_story_project(story_service.load_story_project(pid))
     if not compose_scope_exists(proj, sc):
         raise ApiError(404, "scene_not_found", "场次不存在：%s" % sc)
-    with COMPOSE_LOCK:
-        if pid in COMPOSE_RUNNING:
+    with compose_service.COMPOSE_LOCK:
+        if pid in compose_service.COMPOSE_RUNNING:
             raise ApiError(409, "busy", "正在合成中，等它结束再清空")
-    od = compose_scope_dir(pid, sc)
-    for f in (_compose_state_path(pid, sc), _compose_final(pid, sc), _compose_poster(pid, sc),
-              _compose_ass(pid, sc), _compose_srt(pid, sc),
+    od = compose_service.compose_scope_dir(pid, sc)
+    for f in (compose_service.compose_state_path(pid, sc), compose_service.compose_final(pid, sc),
+              compose_service.compose_poster(pid, sc), compose_service.compose_ass(pid, sc),
+              compose_service.compose_srt(pid, sc),
               os.path.join(od, "final.part.mp4"), os.path.join(od, "final.part.ass"),
               os.path.join(od, "final.part.srt"), os.path.join(od, "ffmpeg.err.log")):
         try:
             os.remove(f)
         except OSError:
             pass
-    return compose_snapshot(context.cfg(), pid, sc)
+    return compose_service.compose_snapshot(context.cfg(), pid, sc)
 
 
 @router.post("/projects/{pid}/compose", status_code=202)
 def submit_compose(pid: str, body: dict | None = Body(default=None), scope: str = Query("")):
-    from ...runtime import workers as _runtime_workers
-    from ...runtime.scheduler import SCHEDULER
-    from ...services.archive import archive_list
-    from ...services.compose import (COMPOSE_LOCK, COMPOSE_RUNNING, compose_fingerprint, compose_shot_list,
-                                    compose_snapshot, compose_state_save)
-    from ...domain.compose_plan import compose_scope_exists
-    from ...services.story import load_story_project, normalize_story_project
     _require_project(pid)
     cfg = context.cfg()
     data = body if isinstance(body, dict) else {}
     sc = _norm_scope(data.get("scope") or scope or "all")
     if not sc:
         raise ApiError(400, "bad_scope", "scope 参数不合法")
-    proj = normalize_story_project(load_story_project(pid))
+    proj = story_service.normalize_story_project(story_service.load_story_project(pid))
     if not compose_scope_exists(proj, sc):
         raise ApiError(404, "scene_not_found", "场次不存在：%s" % sc)
     allow_partial = bool(data.get("allow_partial"))
     sub_on = bool(data.get("subtitles", True))
-    shots = compose_shot_list(proj, sc)
+    shots = compose_service.compose_shot_list(proj, sc)
     scene_title = ""
     if sc != "all":
         for s in proj.get("scenes") or []:
@@ -243,7 +228,7 @@ def submit_compose(pid: str, body: dict | None = Body(default=None), scope: str 
     if not shots:
         raise ApiError(400, "no_shots", ("%s 还没有分镜，先去「分镜」页生成" % scope_label) if sc != "all"
                        else "项目还没有分镜，先去「分镜」页生成")
-    arc = set(str(x.get("id")) for x in archive_list(cfg))
+    arc = set(str(x.get("id")) for x in archive_service.archive_list(cfg))
     missing = [x["shot"] for x in shots if not x["vid"] or x["vid"] not in arc]
     if missing and not allow_partial:
         tail_txt = "、".join(missing[:12]) + ("…" if len(missing) > 12 else "")
@@ -254,14 +239,14 @@ def submit_compose(pid: str, body: dict | None = Body(default=None), scope: str 
     if not plan:
         raise ApiError(400, "no_media", "%s 还没有任何镜头选定成片，先去分镜页生视频或选片" % scope_label,
                        {"missing": missing, "scope": sc})
-    with COMPOSE_LOCK:
-        if pid in COMPOSE_RUNNING:
+    with compose_service.COMPOSE_LOCK:
+        if pid in compose_service.COMPOSE_RUNNING:
             raise ApiError(409, "busy", "这个项目正在合成中，请稍候")
-        COMPOSE_RUNNING.add(pid)
+        compose_service.COMPOSE_RUNNING.add(pid)
     st = {
         "scope": sc,
         "status": "running", "progress": 1, "step": "准备合成 %s…" % scope_label, "error": "",
-        "fingerprint": compose_fingerprint(shots), "created_at": int(time.time()), "finished_at": 0,
+        "fingerprint": compose_service.compose_fingerprint(shots), "created_at": int(time.time()), "finished_at": 0,
         "total_shots": len(shots), "count": len(plan), "partial": bool(missing), "skipped": missing,
         "plan": plan,
         "subtitles_enabled": sub_on,
@@ -270,8 +255,7 @@ def submit_compose(pid: str, body: dict | None = Body(default=None), scope: str 
                    "title": x.get("title") or "", "frames": x.get("frames") or 0} for x in plan],
     }
     try:
-        from ...core.config import job_cfg_snapshot
-        _runtime_workers.ensure_registered()
+        runtime_workers.ensure_registered()
         sj = SCHEDULER.submit(
             "compose.run",
             payload={"project": pid, "scope": sc, "cfg": job_cfg_snapshot(cfg)},
@@ -279,33 +263,31 @@ def submit_compose(pid: str, body: dict | None = Body(default=None), scope: str 
             idempotency_key="compose:%s:%s" % (pid, sc))
         st["job_id"] = str(sj.get("id") or "")
     except Exception as exc:
-        with COMPOSE_LOCK:
-            COMPOSE_RUNNING.discard(pid)
+        with compose_service.COMPOSE_LOCK:
+            compose_service.COMPOSE_RUNNING.discard(pid)
         st.update(status="failed", step="合成提交失败", error="无法提交合成任务：%s" % exc,
                   finished_at=int(time.time()))
-        compose_state_save(pid, st, sc)
+        compose_service.compose_state_save(pid, st, sc)
         raise ApiError(500, "compose_submit_failed", st["error"])
-    compose_state_save(pid, st, sc)
+    compose_service.compose_state_save(pid, st, sc)
     try:
-        from ...runtime.events import HUB as _HUB
-        _HUB.publish("compose.updated", {
+        HUB.publish("compose.updated", {
             "project_id": pid, "scope": sc,
             **{k: st.get(k) for k in ("status", "progress", "step", "error", "duration", "count",
                                       "created_at", "finished_at")},
         }, persist=False)
     except Exception:
         pass
-    return compose_snapshot(cfg, pid, sc)
+    return compose_service.compose_snapshot(cfg, pid, sc)
 
 
 @router.get("/projects/{pid}/compose/video")
 def compose_video(pid: str, scope: str = Query("all")):
-    from ...services.compose import _compose_final
     _require_project(pid)
     sc = _norm_scope(scope)
     if not sc:
         raise ApiError(400, "bad_scope", "scope 参数不合法")
-    f = _compose_final(pid, sc)
+    f = compose_service.compose_final(pid, sc)
     if not (os.path.isfile(f) and os.path.getsize(f) > 0):
         raise ApiError(404, "compose_not_ready", "还没有合成成片")
     return FileResponse(f, media_type="video/mp4", headers={"Cache-Control": "no-store"})
@@ -313,12 +295,11 @@ def compose_video(pid: str, scope: str = Query("all")):
 
 @router.get("/projects/{pid}/compose/srt")
 def compose_srt(pid: str, scope: str = Query("all")):
-    from ...services.compose import _compose_srt
     _require_project(pid)
     sc = _norm_scope(scope)
     if not sc:
         raise ApiError(400, "bad_scope", "scope 参数不合法")
-    f = _compose_srt(pid, sc)
+    f = compose_service.compose_srt(pid, sc)
     if not (os.path.isfile(f) and os.path.getsize(f) > 0):
         raise ApiError(404, "subtitle_not_ready", "还没有字幕文件，请先开启「合成时加字幕」并重新合成")
     return FileResponse(f, media_type="application/x-subrip; charset=utf-8",
@@ -327,16 +308,14 @@ def compose_srt(pid: str, scope: str = Query("all")):
 
 @router.get("/projects/{pid}/compose/poster")
 def compose_poster(pid: str, scope: str = Query("all")):
-    from ...services.archive import find_ffmpeg
-    from ...services.compose import _compose_final, _compose_poster
     _require_project(pid)
     sc = _norm_scope(scope)
     if not sc:
         raise ApiError(400, "bad_scope", "scope 参数不合法")
-    jpg = _compose_poster(pid, sc)
+    jpg = compose_service.compose_poster(pid, sc)
     if not (os.path.isfile(jpg) and os.path.getsize(jpg) > 0):
-        src = _compose_final(pid, sc)
-        ff = find_ffmpeg(context.cfg())
+        src = compose_service.compose_final(pid, sc)
+        ff = archive_service.find_ffmpeg(context.cfg())
         if ff and os.path.isfile(src):
             tmp = jpg + ".tmp.jpg"
             kwargs = {"creationflags": 0x08000000} if os.name == "nt" else {}

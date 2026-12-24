@@ -81,18 +81,18 @@ def test_image_jobs_route_and_event(api_env, client, monkeypatch):
     assert r.status_code == 400 and r.json()["error"]["code"] == "image_job_rejected"
 
     # 统一 Job 后不再有 legacy 生图记录：image.updated 事件由 job.updated(image.generate) 附带的投影生成
-    from studio.api.routers.jobs import _image_event_for_job_update
+    from studio.api.routers.jobs import image_event_for_job_update
     from studio.runtime.scheduler import SCHEDULER
     fake = {"id": "job_x123456", "kind": "image.generate", "status": "running", "progress": 30, "stage": "出图中",
             "payload": {"legacy_id": "gi_test1234", "owner": {"type": "gen"}, "prompt": "p", "size": "1024x1024",
                         "provider": "tela", "model": "m"}}
     monkeypatch.setattr(SCHEDULER, "get_job", lambda jid: fake if jid == "job_x123456" else None)
-    extra = _image_event_for_job_update({"type": "job.updated", "at": 1.0,
+    extra = image_event_for_job_update({"type": "job.updated", "at": 1.0,
                                          "data": {"job": {"id": "job_x123456", "kind": "image.generate"}}})
     assert extra and extra["type"] == "image.updated"
     assert extra["data"]["job"]["id"] == "gi_test1234" and extra["data"]["job"]["progress"] == 30
     assert extra["data"]["job"]["status"] == "running"
-    assert _image_event_for_job_update({"type": "job.updated", "data": {"job": {"id": "j", "kind": "video.generate"}}}) is None
+    assert image_event_for_job_update({"type": "job.updated", "data": {"job": {"id": "j", "kind": "video.generate"}}}) is None
 
 
 def test_image_file_variant_jpg_returns_image_not_sidecar(api_env, client):

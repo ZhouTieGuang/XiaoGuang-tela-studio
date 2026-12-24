@@ -17,7 +17,7 @@ STYLE_CARDS_PATH = os.path.join(str(_paths.ROOT), "web", "style_cards.json")
 STYLE_FAMILY_LABELS = _d_style.STYLE_FAMILY_LABELS
 STYLE_GROUP_LABELS = _d_style.STYLE_GROUP_LABELS
 STYLE_CONSISTENCY = _d_style.STYLE_CONSISTENCY
-_GORE_TEXT_RE = _d_assets_sens._GORE_TEXT_RE
+GORE_TEXT_RE = _d_assets_sens.GORE_TEXT_RE
 ASSET_ASPECT_TEXT = _d_assets_norm.ASSET_ASPECT_TEXT
 ASSET_ASPECT_INFO = _d_assets_norm.ASSET_ASPECT_INFO
 _STYLE_CACHE = {"mtime": 0.0, "data": None}
@@ -63,9 +63,9 @@ asset_group_for_code = _d_assets_norm.asset_group_for_code
 sensitive_asset_proxy_kind = _d_assets_sens.sensitive_asset_proxy_kind
 asset_directive_text = _d_assets_sens.asset_directive_text
 strip_aspect_phrases = _d_assets_norm.strip_aspect_phrases
-_strip_consistency_text = _d_assets_norm._strip_consistency_text
+strip_consistency_text = _d_assets_norm.strip_consistency_text
 sanitize_asset_core = _d_assets_norm.sanitize_asset_core
-_asset_name_for_code = _d_assets_norm._asset_name_for_code
+asset_name_for_code = _d_assets_norm.asset_name_for_code
 
 
 def asset_aspect_info(proj, group: str) -> dict:
@@ -76,12 +76,12 @@ def asset_aspect_text(proj, group: str) -> str:
     return _d_assets_norm.asset_aspect_text(proj, group)
 
 
-def _is_cn_setting(proj, text: str = "") -> bool:
-    return _d_assets_norm._is_cn_setting(proj, text)
+def is_cn_setting(proj, text: str = "") -> bool:
+    return _d_assets_norm.is_cn_setting(proj, text)
 
 
-def _is_group_character(core: str, name: str = "") -> bool:
-    return _d_assets_sens._is_group_character(core, name)
+def is_group_character(core: str, name: str = "") -> bool:
+    return _d_assets_sens.is_group_character(core, name)
 
 
 def proxy_style_anchor(proj, group: str = "characters") -> str:

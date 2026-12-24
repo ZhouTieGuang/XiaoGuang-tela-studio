@@ -28,7 +28,7 @@ def valid_job_id(jid: str) -> bool:
     return bool(jid) and len(jid) <= 128 and all(c.isalnum() or c in "_-" for c in jid)
 
 
-def _write_json_atomic(path: str, obj, indent=None, retries: int = 10) -> None:
+def write_json_atomic(path: str, obj, indent=None, retries: int = 10) -> None:
     """Windows 安全的 JSON 原子写：独立临时文件 + os.replace 对占用错误短重试。"""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = "%s.%d.%d.%s.tmp" % (path, os.getpid(), threading.get_ident(), os.urandom(4).hex())
@@ -56,7 +56,7 @@ def _write_json_atomic(path: str, obj, indent=None, retries: int = 10) -> None:
             pass
 
 
-def _read_json_dict(path: str) -> dict:
+def read_json_dict(path: str) -> dict:
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
@@ -65,7 +65,7 @@ def _read_json_dict(path: str) -> dict:
         return {}
 
 
-def _upstream_headers(cfg: dict) -> dict:
+def upstream_headers(cfg: dict) -> dict:
     """反代/直连 tela serve 时的鉴权头（配置了 api_key 才带）。"""
     key = (cfg.get("api_key") or "").strip()
     if not key:

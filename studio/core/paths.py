@@ -16,14 +16,14 @@ import re
 from pathlib import Path
 
 # studio/core/paths.py -> parents[0]=core, [1]=studio, [2]=项目根
-_CODE_ROOT = Path(__file__).resolve().parents[2]
+CODE_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _detect_root() -> Path:
     env = (os.environ.get("STUDIO_ROOT") or "").strip()
     if env:
         return Path(os.path.expanduser(env)).resolve()
-    return _CODE_ROOT
+    return CODE_ROOT
 
 
 #: 项目根（数据、引擎、模型、代码都在它下面；整个目录可整体拷贝/改名/换盘）

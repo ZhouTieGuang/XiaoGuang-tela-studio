@@ -135,7 +135,7 @@ def test_video_worker_archives_under_job_id_and_releases_lease(api_env, monkeypa
         calls["archive"].append((jid, tela_id))
         return {"ok": True, "size": 123}
 
-    monkeypatch.setattr(video_gen, "_tela_http_json", fake_http)
+    monkeypatch.setattr(video_gen, "tela_http_json", fake_http)
     monkeypatch.setattr(video_gen, "archive_fetch", fake_archive)
     monkeypatch.setattr(video_gen, "archive_save_meta", lambda cfg, jid, meta: calls["meta"].append((jid, meta)))
     monkeypatch.setattr(video_gen, "auto_bind_archived_shot",
@@ -208,7 +208,7 @@ def test_video_worker_cancel_waits_upstream_terminal_with_lease(api_env, monkeyp
         archived.append((jid, tela_id, GPU_ARBITER.status()["busy"]))
         return {"ok": True, "size": 1}
 
-    monkeypatch.setattr(video_gen, "_tela_http_json", fake_http_counted)
+    monkeypatch.setattr(video_gen, "tela_http_json", fake_http_counted)
     monkeypatch.setattr(video_gen, "archive_fetch", fake_archive)
     monkeypatch.setattr(video_gen, "archive_save_meta", lambda *a, **k: None)
     monkeypatch.setattr(video_gen, "auto_bind_archived_shot", lambda *a, **k: False)

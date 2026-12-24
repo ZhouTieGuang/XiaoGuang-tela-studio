@@ -14,8 +14,8 @@ import time
 from urllib.parse import urlsplit
 
 from ..core import paths as _paths
-from ..core.config import (active_serve_params, _read_serve_state, _write_serve_state,
-                           _clear_serve_state, mode_for_checkpoint)
+from ..core.config import (active_serve_params, read_serve_state, write_serve_state,
+                           clear_serve_state, mode_for_checkpoint)
 from ..core.runtime import RT, log
 from .models import model_roots, video_stack_status, video_missing_error
 
@@ -89,7 +89,7 @@ def _wait_ready(url: str, proc, timeout: float = 600.0):
             STATE["error"] = "等待模型加载超时（%.0fs）" % timeout
 
 
-def _run_native(args, timeout: int = 15) -> str:
+def run_native(args, timeout: int = 15) -> str:
     """运行原生 Windows 工具（netstat/tasklist/taskkill 等），返回容错解码后的 stdout。
     控制台 Python 可能处于 UTF-8 模式，而原生工具在中文系统输出 GBK，
     text=True 会触发 UnicodeDecodeError 令读取线程崩溃（表现为拿不到 PID），这里统一用字节模式解码。"""
@@ -110,7 +110,7 @@ def _port_listeners(port: int):
     pids = set()
     if os.name != "nt":
         return pids
-    out = _run_native(["netstat", "-ano", "-p", "TCP"])
+    out = run_native(["netstat", "-ano", "-p", "TCP"])
     for line in out.splitlines():
         parts = line.split()
         if len(parts) >= 5 and parts[0].upper() == "TCP" and parts[3].upper() == "LISTENING" \
@@ -141,7 +141,7 @@ def served_info(cfg: dict, url: str):
     if alive and ckpt:
         return {"checkpoint": ckpt, "mode": mode or mode_for_checkpoint(ckpt), "pid": pid,
                 "managed": True, "inferred": False}
-    st = _read_serve_state()
+    st = read_serve_state()
     if st.get("checkpoint"):
         pids = _port_listeners(_listen_port(cfg))
         if not pids or st.get("pid") in pids:
@@ -179,10 +179,10 @@ def _kill_external_serve(cfg: dict, url: str, wait: float = 10.0):
         port = 8765
     killed = []
     for pid in sorted(_port_listeners(port)):
-        out = _run_native(["tasklist", "/FI", "PID eq %d" % pid, "/FO", "CSV", "/NH"])
+        out = run_native(["tasklist", "/FI", "PID eq %d" % pid, "/FO", "CSV", "/NH"])
         if "tela" not in out.lower():
             continue  # 端口被其他程序占用，不碰
-        _run_native(["taskkill", "/PID", str(pid), "/F", "/T"])
+        run_native(["taskkill", "/PID", str(pid), "/F", "/T"])
         killed.append(pid)
     if killed:
         deadline = time.time() + wait
@@ -350,7 +350,7 @@ def start_serve(cfg: dict, url: str, takeover: bool = True):
 
         STATE.update(proc=proc, pid=proc.pid, started_at=time.time(), phase="starting", error="", external=False,
                      checkpoint=ckpt, mode=mode)
-        _write_serve_state({"pid": proc.pid, "mode": mode, "checkpoint": ckpt, "extra_args": extras,
+        write_serve_state({"pid": proc.pid, "mode": mode, "checkpoint": ckpt, "extra_args": extras,
                             "started_at": STATE["started_at"], "args": args})
         threading.Thread(target=_wait_ready, args=(url, proc), daemon=True).start()
         return {"ok": True, "pid": proc.pid, "mode": mode, "checkpoint": ckpt}
@@ -376,7 +376,7 @@ def stop_serve(cfg: dict = None, url: str = None):
                 notes.append("停止托管进程失败：%s" % exc)
         STATE.update(proc=None, pid=None, phase="stopped", started_at=None, error="", external=False,
                      checkpoint="", mode="")
-        _clear_serve_state()
+        clear_serve_state()
     killed = _kill_external_serve(cfg, url)
     if killed:
         notes.append("已强制结束端口上的 tela 进程：%s" % ", ".join(map(str, killed)))

@@ -6,14 +6,14 @@ import re as _re
 
 from ..domain.media import project_video_size
 from ..domain.storyboard.normalize import (
-    _build_asset_map,
-    _compose_prompt_with_assets,
-    _is_prev_tail_ref,
+    build_asset_map,
+    compose_prompt_with_assets,
+    is_prev_tail_ref,
 )
 from .archive import tail_frame_image
 
 
-def _find_shot_in_project(proj: dict, sid: str):
+def find_shot_in_project(proj: dict, sid: str):
     sid = str(sid or "").strip().upper()
     for sc in (proj or {}).get("scenes") or []:
         if not isinstance(sc, dict):
@@ -24,7 +24,7 @@ def _find_shot_in_project(proj: dict, sid: str):
     return None
 
 
-def _strip_first_frame_start_facing(prompt: str) -> str:
+def strip_first_frame_start_facing(prompt: str) -> str:
     """硬首帧镜头的【开头状态】不再重复静态朝向/姿态：只保留“区域：人物名”，其余以首帧为准。
     兼容两种旧稿：规则更新前 LLM 写的“面朝左/退开半步/手扶车把”，以及之前只加了括号说明但没删朝向的稿子。"""
     p = str(prompt or "")
@@ -116,14 +116,14 @@ def adapt_prompt_for_first_frame(prompt: str, slot: int = 0) -> str:
         # 旧版长【首帧约束】统一替换成精简句（保留第一句，去掉后面冗长的全程稳定性描述）
         p = _re.sub(r"【首帧约束】[^【\n]*?(?=【|\n)", marker + " ", p, count=1)
     if di >= 0:
-        p = _strip_first_frame_start_facing(p)
+        p = strip_first_frame_start_facing(p)
     return p
 
 
 def shot_prefill_payload(cfg: dict, proj: dict, sid: str):
     """镜头生视频预填（独立函数，供 /story/prefill 与批量 worker 共用）。返回 (ok, payload_or_error)。"""
     sid = str(sid or "").strip().upper()
-    found = _find_shot_in_project(proj, sid)
+    found = find_shot_in_project(proj, sid)
     if found is None:
         return False, "镜头 %s 不存在" % sid
     refs, missing = [], []
@@ -131,7 +131,7 @@ def shot_prefill_payload(cfg: dict, proj: dict, sid: str):
     for r in found.get("refs") or []:
         if not isinstance(r, dict):
             continue
-        if _is_prev_tail_ref(r):
+        if is_prev_tail_ref(r):
             from_sid = _re.sub(r"\s+", "", str(r.get("from_shot") or "")).upper()
             if not from_sid:
                 am = _re.match(r"^TAIL[_-]?(SH\d+)$", str(r.get("asset") or "").upper())
@@ -167,8 +167,8 @@ def shot_prefill_payload(cfg: dict, proj: dict, sid: str):
                      "name": (a or {}).get("name") or r.get("name") or "", "iid": iid})
         if not iid:
             missing.append(str(r.get("asset") or ""))
-    prompt = _compose_prompt_with_assets(
-        found.get("prompt") or "", found.get("refs") or [], _build_asset_map(proj.get("assets")),
+    prompt = compose_prompt_with_assets(
+        found.get("prompt") or "", found.get("refs") or [], build_asset_map(proj.get("assets")),
         speakers=proj.get("speakers") or [], dialogue=found.get("dialogue") or [],
     )
     if tail_iid:

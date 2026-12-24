@@ -15,7 +15,7 @@ import re
 import threading
 import time
 
-from ...core.runtime import RT, _write_json_atomic
+from ...core.runtime import RT, write_json_atomic
 from ...domain import project as _p
 
 PROJECT_LOCK = threading.RLock()
@@ -108,7 +108,7 @@ def _maybe_daily_snapshot(pid: str, old_doc: dict) -> None:
         os.makedirs(bdir, exist_ok=True)
         target = os.path.join(bdir, "project-%s.json" % day)
         if not os.path.isfile(target):
-            _write_json_atomic(target, old_doc, indent=1)
+            write_json_atomic(target, old_doc, indent=1)
         _SNAPSHOT_DAYS.add(key)
     except Exception:
         pass
@@ -133,7 +133,7 @@ def save(pid: str, doc: dict, *, base_revision=None, now=None, snapshot: bool = 
         if snapshot and old:
             _maybe_daily_snapshot(pid, old)
         os.makedirs(project_dir(pid), exist_ok=True)
-        _write_json_atomic(project_path(pid), out, indent=1)
+        write_json_atomic(project_path(pid), out, indent=1)
         return out
 
 

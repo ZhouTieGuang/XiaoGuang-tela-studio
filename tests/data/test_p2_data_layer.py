@@ -61,7 +61,7 @@ def test_project_save_semantics_and_revision_cas(env):
 
     proj = story.create_project("测试项目", "三国", "", "9:16")
     pid = proj["id"]
-    disk = json.loads(open(story._project_path(pid), encoding="utf-8").read())
+    disk = json.loads(open(story.project_path(pid), encoding="utf-8").read())
     assert disk["schema_version"] == 1
     assert disk["revision"] == 1
 

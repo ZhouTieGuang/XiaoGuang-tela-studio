@@ -114,7 +114,7 @@ def main():
     parser.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
     args = parser.parse_args()
 
-    if not os.path.isfile(os.path.join(str(_paths._CODE_ROOT / "web" / "app"), "index.html")):
+    if not os.path.isfile(os.path.join(str(_paths.CODE_ROOT / "web" / "app"), "index.html")):
         log("  警告：缺少 web/app/index.html（请先在 web/ui 执行 npm run build）")
 
     cfg = init_services()
