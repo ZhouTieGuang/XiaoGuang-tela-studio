@@ -1,0 +1,96 @@
+# -*- coding: utf-8 -*-
+"""工作草稿（提示词 + 参考素材，重启服务/刷新页面后可继续；P5 自 legacy 迁出）。"""
+from __future__ import annotations
+
+import json
+import os
+import time
+
+from ..core.runtime import RT, valid_job_id
+
+
+def draft_ref_has_file(ref) -> bool:
+    """草稿里的参考素材在磁盘上是否真的还有文件（元数据与文件可能不同步）。"""
+    if not isinstance(ref, dict):
+        return False
+    jid = str(ref.get("id") or "")
+    if not valid_job_id(jid):
+        return False
+    return os.path.isfile(os.path.join(RT.draft_files_dir, jid))
+
+
+def draft_load() -> dict:
+    try:
+        with open(RT.draft_json_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            data.setdefault("prompt", "")
+            data.setdefault("refs", [])
+            data.setdefault("first_frame_iid", "")
+            for r in data.get("refs") or []:
+                if isinstance(r, dict):
+                    r["hasFile"] = draft_ref_has_file(r)
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"prompt": "", "refs": [], "first_frame_iid": "", "updated_at": None}
+
+
+def draft_save(data: dict) -> dict:
+    os.makedirs(RT.draft_dir, exist_ok=True)
+    cur = draft_load()
+    if isinstance(data.get("prompt"), str):
+        incoming = data["prompt"]
+        keep_old = False
+        try:
+            with open(RT.draft_prompt_guard_path, "r", encoding="utf-8") as fh:
+                guard = json.load(fh)
+            if (isinstance(guard, dict) and time.time() < float(guard.get("until") or 0)
+                    and incoming == guard.get("old") and cur.get("prompt") == guard.get("prompt")):
+                keep_old = True   # 旧页面关闭时的旧快照回写，忽略
+            elif isinstance(guard, dict):
+                try:
+                    os.remove(RT.draft_prompt_guard_path)
+                except OSError:
+                    pass
+        except (OSError, ValueError, TypeError):
+            pass
+        if not keep_old:
+            cur["prompt"] = incoming
+    if isinstance(data.get("refs"), list):
+        refs = []
+        for r in data["refs"][:12]:
+            if not isinstance(r, dict) or not valid_job_id(str(r.get("id", ""))):
+                continue
+            refs.append({
+                "id": str(r["id"]),
+                "kind": r.get("kind") if r.get("kind") in ("image", "video", "audio") else "image",
+                "name": str(r.get("name") or "")[:200],
+                "bytes": int(r.get("bytes") or 0),
+                "w": int(r.get("w") or 0),
+                "h": int(r.get("h") or 0),
+                "role": str(r.get("role") or "")[:200],
+                "sizeMode": str(r.get("sizeMode") or "match"),
+                "sizeMp": float(r.get("sizeMp") or 0.92),
+                "win": str(r.get("win") or "")[:64],
+                "promptOnly": bool(r.get("promptOnly")),
+                "autoDesc": str(r.get("autoDesc") or "")[:400],
+            })
+        cur["refs"] = refs
+    if "first_frame_iid" in data:
+        ff = str(data.get("first_frame_iid") or "").strip()
+        cur["first_frame_iid"] = ff if (ff and valid_job_id(ff)) else ""
+    cur["updated_at"] = int(time.time())
+    tmp = RT.draft_json_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(cur, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, RT.draft_json_path)
+    return cur
+
+
+def draft_file_paths(jid: str):
+    return (
+        os.path.join(RT.draft_files_dir, jid),
+        os.path.join(RT.draft_files_dir, jid + ".mime"),
+        os.path.join(RT.draft_files_dir, jid + ".part"),
+    )

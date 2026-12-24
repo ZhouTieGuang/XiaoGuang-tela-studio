@@ -1,13 +1,15 @@
-# ===== Tela 运行时与上游发行包（不进源码仓库）=====
-/bin/
-/lib/
-/assets/
-/presets/
-/include/
+# ===== Tela 引擎运行时与下载缓存（不进源码仓库）=====
+/runtime/
 /*.zip
-/_backup/
 
-# ===== 生成数据 / 项目素材 / 输出成片 =====
+# ===== 本地目录布局（默认相对项目根，启动自动创建；见 docs/架构设计方案_V1.md §5.6）=====
+/workspace/
+/models/
+/config/
+/.venv/
+
+# ===== 旧版遗留目录 / 旧数据（不迁移，原样留在磁盘上）=====
+/_backup/
 /output/
 /Data/
 
@@ -21,6 +23,7 @@ node_modules/
 __pycache__/
 *.py[cod]
 *.pyo
+.pytest_cache/
 
 # ===== 本地配置 / 日志 / 系统文件 =====
 .env

@@ -1,6 +1,10 @@
 import { defineStore } from 'pinia'
 import { ref, reactive, computed } from 'vue'
-import { api, studio } from '@/api'
+import {
+  getStyles, listProjects, createProject as apiCreateProject, activateProject, renameProject as apiRenameProject,
+  deleteProject as apiDeleteProject, getRuntime, getHealth, getLlm, saveLlm as apiSaveLlm,
+  startRuntime, stopRuntime, restartRuntime, getUpdateStatus, startUpgrade as apiStartUpgrade,
+} from '@/api'
 import { useStoryStore } from './story'
 import { toast } from '@/toast'
 
@@ -112,7 +116,7 @@ export const useAppStore = defineStore('app', () => {
   }
   async function loadStyles() {
     try {
-      const d = await studio('/styles')
+      const d: any = await getStyles()
       styles.value = Array.isArray(d.styles) ? d.styles : []
       stylesDefault.value = d.default || 'real'
       styleGroups.value = d.groups || {}
@@ -144,7 +148,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   async function loadProjects() {
-    const d = await studio('/projects')
+    const d: any = await listProjects()
     projects.value = d.projects || []
     activeId.value = d.active || ''
   }
@@ -153,7 +157,7 @@ export const useAppStore = defineStore('app', () => {
     if (!id || id === activeId.value) return
     const st = useStoryStore()
     await st.flushNow()
-    const d = await studio('/projects/active', { method: 'POST', json: { id } })
+    const d: any = await activateProject(id)
     activeId.value = d.active
     projects.value = d.projects || []
     st.setProject(d.project)
@@ -165,7 +169,7 @@ export const useAppStore = defineStore('app', () => {
     const body: any = { name, theme: themeText }
     if (style) body.style = style
     if (aspect) body.aspect = aspect
-    const d = await studio('/projects', { method: 'POST', json: body })
+    const d: any = await apiCreateProject(body)
     activeId.value = d.active
     projects.value = d.projects || []
     st.setProject(d.project)
@@ -173,7 +177,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   async function renameProject(id: string, name: string) {
-    const d = await studio('/projects/rename', { method: 'POST', json: { id, name } })
+    const d: any = await apiRenameProject(id, name)
     projects.value = d.projects || []
     if (id === activeId.value) {
       const st = useStoryStore()
@@ -188,7 +192,7 @@ export const useAppStore = defineStore('app', () => {
   async function deleteProject(id: string) {
     const st = useStoryStore()
     if (id === activeId.value) await st.flushNow()
-    const d = await studio('/projects/' + encodeURIComponent(id), { method: 'DELETE' })
+    const d: any = await apiDeleteProject(id)
     activeId.value = d.active
     projects.value = d.projects || []
     await st.load()
@@ -196,7 +200,7 @@ export const useAppStore = defineStore('app', () => {
 
   async function refreshServer() {
     try {
-      const st = await studio('/status')
+      const st: any = await getRuntime()
       server.launcher = true
       server.phase = st.phase || (st.health && st.health.ready ? 'ready' : 'idle')
       server.health = st.health || null
@@ -212,11 +216,13 @@ export const useAppStore = defineStore('app', () => {
     } catch {
       server.launcher = false
       try {
-        const h = await api('/health')
-        server.phase = h.ready ? 'ready' : 'starting'
-        server.health = h
-        server.telaVersion = h.version || ''
-        server.telaAbi = (h.abi_version !== undefined && h.abi_version !== null) ? h.abi_version : ''
+        // 新 /api/v1/health 聚合包络：{ ok, status, app, tela: { ready, health }, ... }
+        const h: any = await getHealth()
+        const tela = (h && h.tela) || {}
+        server.phase = tela.ready ? 'ready' : 'starting'
+        server.health = tela.health || null
+        server.telaVersion = (tela.health && tela.health.version) || ''
+        server.telaAbi = (tela.health && tela.health.abi_version !== undefined && tela.health.abi_version !== null) ? tela.health.abi_version : ''
         server.config = null
         server.managed = false
         server.error = ''
@@ -236,7 +242,7 @@ export const useAppStore = defineStore('app', () => {
 
   async function loadLlm() {
     try {
-      const d = await studio('/llm')
+      const d: any = await getLlm()
       llm.provider = d.provider || 'sensenova'
       llm.base_url = d.base_url || ''
       llm.model = d.model || ''
@@ -251,20 +257,20 @@ export const useAppStore = defineStore('app', () => {
   }
 
   async function saveLlm(payload: any) {
-    await studio('/llm', { method: 'POST', json: payload })
+    await apiSaveLlm(payload)
     await loadLlm()
   }
 
   async function startServer() {
     try {
-      const r = await studio('/start', { method: 'POST', json: {} })
+      const r: any = await startRuntime()
       await refreshServer()
       if (r && r.ok) toast('已请求启动 tela serve', 'ok')
     } catch (e: any) { toast('启动失败：' + e.message, 'err') }
   }
   async function stopServer() {
     try {
-      await studio('/stop', { method: 'POST', json: {} })
+      await stopRuntime()
       await refreshServer()
       toast('已停止 tela serve', 'ok')
     } catch (e: any) { toast('停止失败：' + e.message, 'err') }
@@ -272,7 +278,7 @@ export const useAppStore = defineStore('app', () => {
   async function restartServer() {
     try {
       toast('正在重启 tela serve…')
-      await studio('/restart', { method: 'POST', json: {} })
+      await restartRuntime()
       await refreshServer()
     } catch (e: any) { toast('重启失败：' + e.message, 'err') }
   }
@@ -319,7 +325,7 @@ export const useAppStore = defineStore('app', () => {
     if (update.loading && !force) return null
     update.loading = true
     try {
-      const d = await studio('/update/status' + (force ? '?force=1' : ''))
+      const d: any = await getUpdateStatus(force)
       applyUpdatePayload(d)
       notifyUpdate()
       return d
@@ -332,7 +338,7 @@ export const useAppStore = defineStore('app', () => {
     }
   }
   async function startUpgrade() {
-    const d = await studio('/update/upgrade', { method: 'POST', json: {} })
+    const d: any = await apiStartUpgrade()
     if (d && d.job) update.job = Object.assign(idleJob(), d.job)
     return d
   }
@@ -347,17 +353,12 @@ export const useAppStore = defineStore('app', () => {
     booted.value = true
     const kickUpdate = async () => {
       try {
-        const d = await refreshUpdate(false, true)
+        const d: any = await refreshUpdate(false, true)
         if (d && !d.checked && !d.check_error) window.setTimeout(kickUpdate, 3500)
       } catch {}
     }
     window.setTimeout(kickUpdate, 600)
-    window.setInterval(() => {
-      if (document.visibilityState === 'visible') refreshServer().catch(() => {})
-    }, 5000)
-    window.setInterval(() => {
-      if (document.visibilityState === 'visible') refreshUpdate(false, true).catch(() => {})
-    }, 15000)
+    // P4：移除 5s 服务状态 / 15s 升级检查的常驻轮询（状态变化由用户操作后的 refresh 调用或 SSE 事件驱动）
   }
 
   return {

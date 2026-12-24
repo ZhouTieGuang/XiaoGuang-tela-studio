@@ -5,8 +5,6 @@ import { useWorkbenchStore } from '@/stores/workbench'
 import { toasts } from '@/toast'
 import RailNav from '@/components/RailNav.vue'
 import TopBar from '@/components/TopBar.vue'
-import StageTabs from '@/components/StageTabs.vue'
-import TaskDock from '@/components/TaskDock.vue'
 import VideoPreviewModal from '@/components/VideoPreviewModal.vue'
 import ImagePreviewModal from '@/components/ImagePreviewModal.vue'
 import SwitchModelModal from '@/components/SwitchModelModal.vue'
@@ -30,13 +28,11 @@ onMounted(async () => {
     <RailNav />
     <div class="main">
       <TopBar />
-      <StageTabs />
-      <div class="content">
-        <div v-if="bootError" class="card" style="border-color:var(--err);color:var(--err)">{{ bootError }}</div>
+      <main class="content">
+        <div v-if="bootError" class="boot-error">{{ bootError }}</div>
         <div v-else-if="!app.booted" class="empty">正在连接 Tela Studio…</div>
         <router-view v-else />
-      </div>
-      <TaskDock />
+      </main>
     </div>
     <VideoPreviewModal />
     <ImagePreviewModal />

@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { studio } from '@/api'
+import { getStory, saveStory } from '@/api'
+import { useAppStore } from './app'
 import { toast } from '@/toast'
 
 export interface Speaker { id: string; name: string }
@@ -62,20 +63,31 @@ export const useStoryStore = defineStore('story', () => {
   const saving = ref(false)
   const savedAt = ref(0)
   const error = ref('')
+  const revision = ref<number | null>(null)
 
   let pending: Record<string, any> | null = null
   let timer: number | null = null
 
+  async function activePid(): Promise<string> {
+    const app = useAppStore()
+    if (!app.activeId) { try { await app.loadProjects() } catch {} }
+    return app.activeId || ''
+  }
+
   async function load() {
     loading.value = true
     try {
-      const d = await studio('/story')
+      const pid = await activePid()
+      if (!pid) { project.value = null; revision.value = null; error.value = ''; return }
+      const d: any = await getStory(pid)
       const p = d.project as StoryProject
+      if (!p) { project.value = null; error.value = '项目不存在'; return }
       if (!p.assets) p.assets = emptyAssets()
       if (!p.shot_media) p.shot_media = {}
       if (!p.style) p.style = 'real'
       project.value = p
-      savedAt.value = p.updated_at || 0
+      revision.value = d.revision != null ? d.revision : (p as any).revision != null ? (p as any).revision : null
+      savedAt.value = d.updated_at || p.updated_at || 0
       error.value = ''
     } catch (e: any) {
       error.value = e.message
@@ -92,6 +104,7 @@ export const useStoryStore = defineStore('story', () => {
     if (!p.shot_media) p.shot_media = {}
     if (!p.style) p.style = 'real'
     project.value = p
+    revision.value = (p as any).revision != null ? (p as any).revision : null
     savedAt.value = p.updated_at || 0
     error.value = ''
   }
@@ -104,14 +117,27 @@ export const useStoryStore = defineStore('story', () => {
 
   async function flush(): Promise<void> {
     if (!pending || !project.value) return
-    const body = pending
+    const body: any = pending
     pending = null
     saving.value = true
     try {
-      const d = await studio('/story', { method: 'PUT', json: body })
+      const pid = await activePid()
+      if (!pid) throw new Error('还没有激活的项目')
+      const payload: any = { ...body }
+      if (revision.value != null) payload.base_revision = revision.value
+      const d: any = await saveStory(pid, payload)
+      if (d.revision != null) {
+        revision.value = d.revision
+        ;(project.value as any).revision = d.revision
+      }
       savedAt.value = d.updated_at || Math.floor(Date.now() / 1000)
     } catch (e: any) {
-      toast('保存失败：' + e.message, 'err')
+      if (e && e.status === 409 && e.code === 'revision_conflict') {
+        toast('项目已在其他窗口更新，正在重新加载最新内容', 'err')
+        try { await load() } catch {}
+      } else {
+        toast('保存失败：' + e.message, 'err')
+      }
       pending = Object.assign(body, pending || {})
     } finally {
       saving.value = false
@@ -163,13 +189,14 @@ export const useStoryStore = defineStore('story', () => {
   }
 
   /** 后端已落盘的大纲结果直接同步到本地（不再 PUT） */
-  function applyOutlineResult(res: { outline: string; title?: string; name?: string; scenes: Scene[] }) {
+  function applyOutlineResult(res: { outline: string; title?: string; name?: string; scenes: Scene[]; revision?: number; updated_at?: number }) {
     if (!project.value) return
     project.value.outline = res.outline || ''
     if (res.title) project.value.title = res.title
     if (res.name) project.value.name = res.name
     project.value.scenes = res.scenes || []
-    savedAt.value = Math.floor(Date.now() / 1000)
+    if (res.revision != null) { revision.value = res.revision; (project.value as any).revision = res.revision }
+    savedAt.value = res.updated_at || Math.floor(Date.now() / 1000)
   }
 
   /** 手动改大纲文本后重新解析场次（保留同 id 已写好的剧本/分镜） */
@@ -223,23 +250,25 @@ export const useStoryStore = defineStore('story', () => {
   }
 
   /** 流式接口（/scene/stream、/storyboard/stream）在后端已自行落盘，这里只更新内存 */
-  function applySceneScript(index: number, script: string) {
+  function applySceneScript(index: number, script: string, rev?: number, updatedAt?: number) {
     if (!project.value) return
     const sc = project.value.scenes[index]
     if (!sc) return
     sc.script = script
     sc.generated = !!script.trim()
-    savedAt.value = Math.floor(Date.now() / 1000)
+    if (rev != null) { revision.value = rev; (project.value as any).revision = rev }
+    savedAt.value = updatedAt || Math.floor(Date.now() / 1000)
   }
 
-  function applySceneShots(sceneId: string, shots: Shot[], validation: Validation) {
+  function applySceneShots(sceneId: string, shots: Shot[], validation: Validation, rev?: number, updatedAt?: number) {
     if (!project.value) return
     const sc = project.value.scenes.find(s => s.id === sceneId)
     if (!sc) return
     sc.shots = shots
     sc.validation = validation || {}
     sc.generated = true
-    savedAt.value = Math.floor(Date.now() / 1000)
+    if (rev != null) { revision.value = rev; (project.value as any).revision = rev }
+    savedAt.value = updatedAt || Math.floor(Date.now() / 1000)
   }
 
   function saveAssets() {
@@ -282,7 +311,7 @@ export const useStoryStore = defineStore('story', () => {
   })
 
   return {
-    project, loading, saving, savedAt, error,
+    project, loading, saving, savedAt, error, revision,
     load, setProject, scheduleSave, flush, flushNow,
     setTheme, setTitle, setOutline, setName, setStyle, setAspect, applyOutlineResult, applyOutlineText,
     renumber, touchScene, moveScene, deleteScene,

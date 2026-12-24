@@ -276,8 +276,8 @@ onUnmounted(() => {
         <Icon name="alert" :size="14" />
         <div>
           <div>{{ job.warning }}</div>
-          <router-link class="btn sm" style="margin-top:6px" :to="{ path: '/settings', query: { tab: 'models' } }">
-            去「模型与启动参数」查看模型状态与下载提示
+          <router-link class="btn sm" style="margin-top:6px" :to="{ path: '/settings', query: { tab: 'video' } }">
+            去「视频模型 / 图片模型」查看模型状态与下载提示
           </router-link>
         </div>
       </div>

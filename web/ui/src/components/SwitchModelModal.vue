@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useWorkbenchStore } from '@/stores/workbench'
+import { getModels } from '@/api'
 import { toast } from '@/toast'
 import Modal from './Modal.vue'
 
@@ -11,8 +12,7 @@ const switchInfo = ref<any>(null)
 watch(() => wb.switchTarget, async (t) => {
   if (!t) { switchInfo.value = null; return }
   try {
-    const r = await fetch('/__studio/models')
-    switchInfo.value = await r.json()
+    switchInfo.value = await getModels()
   } catch { switchInfo.value = null }
 })
 
@@ -34,10 +34,10 @@ const swWarn = computed(() => {
   if (!info) return ''
   if (t === 'image' && info.image && !info.image.ready) {
     const miss = (info.image.missing || []).map((x: any) => x.subdir + '\\' + x.want).join('、')
-    return '图片模型还没下载完整，缺少：' + (miss || '（组件缺失）') + '。去「设置 → 模型与启动参数」查看下载提示。'
+    return '图片模型还没下载完整，缺少：' + (miss || '（组件缺失）') + '。去「设置 → 图片模型」查看下载提示。'
   }
   if (t === 'video' && info.video && (info.video.ready === false || info.video.exists === false)) {
-    return (info.video.error || ('找不到视频模型文件：' + (info.video.checkpoint || '（未配置）'))) + ' 去「设置 → 模型与启动参数」查看下载提示。'
+    return (info.video.error || ('找不到视频模型文件：' + (info.video.checkpoint || '（未配置）'))) + ' 去「设置 → 视频模型」查看下载提示。'
   }
   return ''
 })

@@ -3,8 +3,10 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useWorkbenchStore } from '@/stores/workbench'
+import { getRuntimeLogs, openArchiveDir } from '@/api'
 import { toast } from '@/toast'
 import Icon from './Icon.vue'
+import TaskCenter from './TaskCenter.vue'
 
 const app = useAppStore()
 const wb = useWorkbenchStore()
@@ -70,8 +72,7 @@ function closeAll() { menuOpen.value = false; popOpen.value = false }
 
 async function loadLog() {
   try {
-    const r = await fetch('/__studio/logs?tail=80')
-    const d = await r.json()
+    const d: any = await getRuntimeLogs(80)
     logText.value = d.text || '（日志为空）'
   } catch (e: any) { logText.value = '读取日志失败：' + e.message }
 }
@@ -86,8 +87,9 @@ async function openProject(id: string) {
     if (router.currentRoute.value.path === '/gen') { /* 留在当前页 */ } else router.push('/story')
   } catch (e: any) { toast('切换失败：' + e.message, 'err') }
 }
+function goProjects() { menuOpen.value = false; router.push('/projects') }
 function goNew() { menuOpen.value = false; router.push({ path: '/projects', query: { new: '1' } }) }
-async function openDir() { try { await fetch('/__studio/open-dir') } catch {} }
+async function openDir() { try { await openArchiveDir() } catch {} }
 
 function onDocClick(e: MouseEvent) {
   const t = e.target as HTMLElement
@@ -100,8 +102,8 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 
 <template>
   <header class="topbar">
-    <div class="proj-wrap" style="position:relative">
-      <button class="proj-btn" @click="toggleMenu">
+    <div class="proj-wrap">
+      <button class="proj-btn" title="切换项目 / 管理全部项目" @click="toggleMenu">
         <Icon name="folder" :size="15" />
         <span class="nm">{{ app.activeProject?.name || '未命名项目' }}</span>
         <Icon name="chevron-down" :size="14" />
@@ -116,15 +118,20 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
           <Icon v-if="p.id === app.activeId" name="check" :size="15" />
         </div>
         <div class="sep"></div>
+        <div class="proj-item" @click="goProjects">
+          <Icon name="folder" :size="15" /><b class="proj-item-txt">项目库（管理全部项目）</b>
+        </div>
         <div class="proj-item" @click="goNew">
-          <Icon name="plus" :size="15" /><b style="font-size:12.5px">新建项目 / 管理全部项目</b>
+          <Icon name="plus" :size="15" /><b class="proj-item-txt">新建项目</b>
         </div>
       </div>
     </div>
 
     <div class="topbar-spacer"></div>
 
-    <div class="srv-wrap" style="position:relative">
+    <TaskCenter />
+
+    <div class="srv-wrap">
       <button class="srv-pill" @click="togglePop" :title="modelText + (telaVersion ? ' · Tela v' + telaVersion : '')">
         <i class="dot" :class="dotCls"></i>
         <span class="txt">{{ phaseLabel }}<template v-if="gpuText"> · {{ gpuText }}</template></span>
