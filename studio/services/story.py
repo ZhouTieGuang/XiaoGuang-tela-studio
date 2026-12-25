@@ -15,7 +15,8 @@ import time
 from ..adapters.repos import project_repo
 from ..core.runtime import RT
 from ..runtime.events import HUB as _EVENT_HUB
-from ..domain.media import DEFAULT_PROJECT_ASPECT, normalize_project_aspect, project_aspect_info
+from ..domain.media import (DEFAULT_PROJECT_ASPECT, PROJECT_ASPECT_INFO,
+                            normalize_project_aspect, project_aspect_info)
 from ..domain.project import PROJECT_ID_RE, PROJECT_SCHEMA_VERSION
 from ..domain.schemas import clean_project_patch
 from .image_store import images_list
@@ -288,6 +289,7 @@ def save_project_patch(pid=None, patch: dict = None, base_revision=None) -> dict
         raise project_repo.ProjectNotFound(pid)
     raw = dict(patch) if isinstance(patch, dict) else {}
     raw.pop("base_revision", None)
+    keep_client_scene_validation = bool(raw.pop("keep_client_scene_validation", False))
     cleaned = clean_project_patch(raw)  # 结构不合法抛 SchemaError(ValueError)
     clean = {}
     for key, value in cleaned.items():
@@ -316,7 +318,9 @@ def save_project_patch(pid=None, patch: dict = None, base_revision=None) -> dict
         return (not old_has) or _story_has_content(merged)
 
     base = int(base_revision) if base_revision is not None else int(cur.get("revision") or 0)
-    saved = project_repo.save_patch(pid, clean, base_revision=base, now=int(time.time()), empty_guard=_guard)
+    saved = project_repo.save_patch(pid, clean, base_revision=base, now=int(time.time()),
+                                    empty_guard=_guard,
+                                    keep_client_scene_validation=keep_client_scene_validation)
     try:
         _EVENT_HUB.publish("project.updated", {"project_id": pid, "revision": saved.get("revision"),
                                                "updated_at": saved.get("updated_at")}, persist=True)

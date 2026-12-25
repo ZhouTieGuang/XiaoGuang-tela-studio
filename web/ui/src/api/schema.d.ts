@@ -846,7 +846,11 @@ export interface paths {
         /** List Images */
         get: operations["list_images_api_v1_images_get"];
         put?: never;
-        post?: never;
+        /**
+         * Import Image
+         * @description 把片场添加的自定义参考图登记进图片库，供分镜参考槽持久化/预填/批量生成复用。
+         */
+        post: operations["import_image_api_v1_images_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1105,6 +1109,23 @@ export interface paths {
         get: operations["compose_poster_api_v1_projects__pid__compose_poster_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/translate/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Translate Preview */
+        post: operations["translate_preview_api_v1_translate_preview_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3658,6 +3679,41 @@ export interface operations {
             };
         };
     };
+    import_image_api_v1_images_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     delete_image_api_v1_images__iid__delete: {
         parameters: {
             query?: never;
@@ -4212,6 +4268,41 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    translate_preview_api_v1_translate_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

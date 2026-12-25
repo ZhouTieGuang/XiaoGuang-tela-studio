@@ -27,13 +27,24 @@ def test_snap_frames_raw():
 
 def test_aspect_info():
     assert media.normalize_project_aspect("16：9") == "16:9"
+    assert media.normalize_project_aspect("3：4") == "3:4"
     assert media.normalize_project_aspect("2:1") == media.DEFAULT_PROJECT_ASPECT
+    assert set(media.PROJECT_ASPECT_INFO) == {"16:9", "9:16", "3:4", "4:3", "1:1"}
+    natives = {"16:9": "1344x768", "9:16": "768x1344", "3:4": "768x1024", "4:3": "1024x768", "1:1": "768x768"}
+    for aspect, native in natives.items():
+        info = media.project_aspect_info({"aspect": aspect})
+        assert info["video_size"] == native and info["video_sizes"]["medium"] == native
+        assert media.project_video_size({"aspect": aspect}) == native
+        for tier in ("high", "medium", "low"):
+            w, h = map(int, info["video_sizes"][tier].split("x"))
+            assert w % 32 == 0 and h % 32 == 0
+            assert media.project_video_size({"aspect": aspect}, tier) == info["video_sizes"][tier]
+        assert (int(native.split("x")[0]) * int(native.split("x")[0]) > 0)
     proj = {"aspect": "16:9"}
     info = media.project_aspect_info(proj)
-    assert info["video_size"] == "1312x736"
     assert info["scene_size"] == "1344x768"
     assert info["aspect"] == "16:9"
-    assert media.project_video_size({"aspect": "1:1"}) == "960x960"
+    assert media.project_video_size({"aspect": "3:4"}, "bad") == "768x1024"
     assert media.project_aspect_info(None)["aspect"] == "9:16"
 
 

@@ -36,7 +36,7 @@ PRODUCT_FIELDS = {
 }
 
 
-def merge_project_patch(old: dict, patch: dict) -> dict:
+def merge_project_patch(old: dict, patch: dict, *, keep_client_scene_validation: bool = False) -> dict:
     """把客户端 patch 合入旧项目，返回新 dict（不修改入参）。
 
     规则：
@@ -60,6 +60,11 @@ def merge_project_patch(old: dict, patch: dict) -> dict:
                 old_by_id[str(sc["id"])] = sc
         for sc in base["scenes"]:
             if not isinstance(sc, dict):
+                continue
+            if keep_client_scene_validation:
+                # 场次移动/删除后重编号时，客户端已把 validation 随原场次对象一起移动
+                if not isinstance(sc.get("validation"), dict):
+                    sc.pop("validation", None)
                 continue
             prev = old_by_id.get(str(sc.get("id") or ""))
             if prev is not None and "validation" in prev:

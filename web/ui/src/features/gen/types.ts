@@ -8,15 +8,44 @@ export const snapUpFrames = (x: number) => x + (FRAME_BASE - (x % FRAME_STEP) + 
 export const snapFrames = (sec: number) => snapUpFrames(Math.max(1, Math.round(sec * FPS)))
 export const DURS = DUR_SECONDS.map(snapFrames)
 
+// 视频分辨率：按 H3 原生 768p（短边 768、32 对齐）为「中」档默认，另给高/低两挡；group 用于下拉分组展示
 export const SIZES = [
-  { k: '0.92mp', label: '自适应 0.92mp' },
-  { k: '640x352', label: '640×352 · 快' },
-  { k: '832x480', label: '832×480' },
-  { k: '1024x576', label: '1024×576 · 推荐' },
-  { k: '1280x704', label: '1280×704' },
-  { k: '704x1280', label: '704×1280 · 竖屏' },
-  { k: '960x960', label: '960×960 · 方屏' },
+  { k: '0.92mp', label: '自适应 0.92mp', group: '引擎自适应' },
+  { k: '1536x864', label: '1536×864 · 高', group: '16:9 横屏' },
+  { k: '1344x768', label: '1344×768 · 中（原生·默认）', group: '16:9 横屏' },
+  { k: '1024x576', label: '1024×576 · 低（快）', group: '16:9 横屏' },
+  { k: '864x1536', label: '864×1536 · 高', group: '9:16 竖屏' },
+  { k: '768x1344', label: '768×1344 · 中（原生·默认）', group: '9:16 竖屏' },
+  { k: '576x1024', label: '576×1024 · 低（快）', group: '9:16 竖屏' },
+  { k: '864x1152', label: '864×1152 · 高', group: '3:4 竖屏' },
+  { k: '768x1024', label: '768×1024 · 中（原生·默认）', group: '3:4 竖屏' },
+  { k: '576x768', label: '576×768 · 低（快）', group: '3:4 竖屏' },
+  { k: '1152x864', label: '1152×864 · 高', group: '4:3 横屏' },
+  { k: '1024x768', label: '1024×768 · 中（原生·默认）', group: '4:3 横屏' },
+  { k: '768x576', label: '768×576 · 低（快）', group: '4:3 横屏' },
+  { k: '960x960', label: '960×960 · 高', group: '1:1 方形' },
+  { k: '768x768', label: '768×768 · 中（原生·默认）', group: '1:1 方形' },
+  { k: '576x576', label: '576×576 · 低（快）', group: '1:1 方形' },
 ]
+// 各画幅的视频分辨率三档：中档 = H3 原生 768p，也是新建/切换项目后的默认档位
+export const VIDEO_SIZE_TIERS: Record<string, { high: string; medium: string; low: string }> = {
+  '16:9': { high: '1536x864', medium: '1344x768', low: '1024x576' },
+  '9:16': { high: '864x1536', medium: '768x1344', low: '576x1024' },
+  '3:4': { high: '864x1152', medium: '768x1024', low: '576x768' },
+  '4:3': { high: '1152x864', medium: '1024x768', low: '768x576' },
+  '1:1': { high: '960x960', medium: '768x768', low: '576x576' },
+}
+export const DEFAULT_PROJECT_ASPECT = '9:16'
+/** 某画幅的默认（中档）视频分辨率；未知画幅回退到后端默认画幅 9:16 */
+export function defaultVideoSize(aspect?: string): string {
+  const t = VIDEO_SIZE_TIERS[String(aspect || '').trim()] || VIDEO_SIZE_TIERS[DEFAULT_PROJECT_ASPECT]
+  return t.medium
+}
+/** 某画幅的合法档位（高/中/低） */
+export function videoSizeTiers(aspect?: string): string[] {
+  const t = VIDEO_SIZE_TIERS[String(aspect || '').trim()] || VIDEO_SIZE_TIERS[DEFAULT_PROJECT_ASPECT]
+  return [t.high, t.medium, t.low]
+}
 export const IMG_SIZES = [
   { k: '1024x1024', label: '1024×1024 · 方图 1:1' },
   { k: '768x1344', label: '768×1344 · 竖图 9:16' },
@@ -156,7 +185,7 @@ export type PrefillCtx =
   | { type: 'shot'; shot: string; project?: string; bound: string[] }
 
 export const defForm = () => ({
-  model: '', size: '1024x576', frames: 73, seed: -1 as any,
+  model: '', size: defaultVideoSize(), frames: 73, seed: -1 as any,
   steps: '', sampler: '', cfg: '', shift: '', audio: '',
   guidance: '', slg: '', denoise: '', crf: 16, pixfmt: '', upscaler: '',
   refmod: '', neg: '', dial: '', extra: '', facefix: false, remake: false,

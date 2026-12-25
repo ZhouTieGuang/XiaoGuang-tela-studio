@@ -15,6 +15,7 @@ import { useStoryStore } from '@/stores/story'
 import { eventBus } from '@/stores/events'
 import {
   FPS, FRAME_STEP, FRAME_BASE, DUR_SECONDS, snapUpFrames, snapFrames, DURS, SIZES, IMG_SIZES, REF_LIMITS,
+  DEFAULT_PROJECT_ASPECT, defaultVideoSize, videoSizeTiers,
   activeStatus, statusText, isIdeogram, blobToDataUrl,
 } from '@/features/gen/types'
 import type { RefItem, Job, BatchItem, BatchState, ImageJob, ImageItem, PrefillCtx } from '@/features/gen/types'
@@ -38,6 +39,39 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   /* ---------- 各 feature 模块 ---------- */
   const draft = useDraft()
   const { form, mode, imgParams, customSizes, out, firstFrameIid, tailSelected, refs } = draft
+
+  /* ---------- 视频分辨率默认档：跟随项目画幅的中档（H3 原生 768p） ---------- */
+  const activeAspect = computed(() => {
+    const p = story.project && story.project.id === app.activeId ? story.project.aspect : ''
+    return String(p || app.activeProject?.aspect || '')
+  })
+  /** 启动/刷新：保留用户手选（仍匹配当前画幅的合法档位/自定义/自适应），否则按画幅落回中档；旧版残留的默认值也会被校正 */
+  function syncVideoSizeOnBoot() {
+    const asp = activeAspect.value || DEFAULT_PROJECT_ASPECT
+    const cur = String(form.size || '')
+    const keepManual = draft.videoSizeManual.value &&
+      (videoSizeTiers(asp).includes(cur) || customSizes.value.video.includes(cur) || cur === '0.92mp')
+    if (!keepManual) draft.applyDefaultVideoSize(asp)
+  }
+  watch(() => app.booted, b => { if (b) syncVideoSizeOnBoot() }, { immediate: true })
+  // 新建 / 切换项目：一律默认该项目画幅的中档
+  watch(() => app.activeId, (pid, prev) => {
+    if (!pid || !app.booted || pid === prev) return
+    draft.applyDefaultVideoSize(activeAspect.value || DEFAULT_PROJECT_ASPECT)
+  })
+  // 同一项目里改画幅：跟着切到新画幅的中档
+  watch(activeAspect, (asp, prev) => {
+    if (!asp || asp === prev || !app.booted) return
+    draft.applyDefaultVideoSize(asp)
+  })
+  /** 用户在下拉里选分辨率：选中当前画幅中档 = 恢复跟随项目默认，选高/低档或自定义 = 手选保留 */
+  function setVideoSize(size: string, manual?: boolean) {
+    const asp = activeAspect.value || DEFAULT_PROJECT_ASPECT
+    draft.setVideoSize(size, manual === undefined ? size !== defaultVideoSize(asp) : manual)
+  }
+  function removeCustomSize(m: 'video' | 'image', size: string) {
+    draft.removeCustomSize(m, size, defaultVideoSize(activeAspect.value || DEFAULT_PROJECT_ASPECT))
+  }
 
   const modelsMod = useModels({ mode, form, busy, imgBusy })
   const { servedCheckpoint, servedMode, switchTarget, setMode, refreshModels } = modelsMod
@@ -829,7 +863,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
           added++
         } catch (e: any) { toast('参考图拉取失败 ' + (r.asset || r.name || '参考图') + '：' + e.message, 'err') }
       }
-      if (d.size) form.size = d.size
+      if (d.size) draft.setVideoSize(String(d.size), false)
       if (d.frames) form.frames = d.frames
       form.prompt = d.prompt || ''
       draft.saveDraftNow()
@@ -987,7 +1021,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     assetImageJob: image.assetImageJob, activeShotJob: video.activeShotJob, settleImageJobs: image.settleImageJobs, tryAutoBindShot: video.tryAutoBindShot,
     deleteImage: image.deleteImage, downloadImage: image.downloadImage,
     applyPrefill, clearPrefill, clearFirstFrame, bindImageToAsset, bindVideoToShot, syncShotToStoryboard, recoverShotContext, togglePrevTail, toggleShotPrevTail,
-    addCustomSize: draft.addCustomSize, removeCustomSize: draft.removeCustomSize, boot,
+    addCustomSize: draft.addCustomSize, removeCustomSize, setVideoSize, boot,
     batch, loadBatch, startBatch, cancelBatch,
     // helpers
     isIdeogram, servedCheckpoint, servedMode, activeStatus, statusText, fmtDur, fmtBytes,

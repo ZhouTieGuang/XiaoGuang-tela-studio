@@ -174,7 +174,7 @@ export const useStoryStore = defineStore('story', () => {
     scheduleSave({ name })
   }
 
-  /** 改项目画幅比例（9:16 / 16:9 / 4:3 / 1:1）：对后续分镜构图描述、空镜生图与视频输出尺寸生效 */
+  /** 改项目画幅比例（9:16 / 16:9 / 3:4 / 4:3 / 1:1）：对后续分镜构图描述、空镜生图与视频输出尺寸生效 */
   function setAspect(aspect: string) {
     if (!project.value) return
     project.value.aspect = aspect
@@ -222,7 +222,65 @@ export const useStoryStore = defineStore('story', () => {
 
   function renumber() {
     if (!project.value) return
-    project.value.scenes.forEach((s, i) => { s.id = 'S' + String(i + 1).padStart(2, '0') })
+    const scenes = project.value.scenes
+    const oldMedia: Record<string, ShotMedia> = {}
+    for (const [k, v] of Object.entries(project.value.shot_media || {})) {
+      if (v && typeof v === 'object') oldMedia[k.trim().toUpperCase()] = v
+    }
+    // 先收集存活镜头的旧镜号 -> 新镜号映射，再统一改写，保证 from_shot 与 shot_media 一起迁移
+    const oldToNew: Record<string, string> = {}
+    let seq = 1
+    for (const s of scenes) {
+      const shots = Array.isArray(s.shots) ? s.shots : []
+      for (const sh of shots) {
+        if (!sh || typeof sh !== 'object') continue
+        const oldId = String(sh.id || '').replace(/\s+/g, '').toUpperCase()
+        if (oldId && !(oldId in oldToNew)) oldToNew[oldId] = 'SH' + String(seq).padStart(2, '0')
+        seq++
+      }
+    }
+    const nextMedia: Record<string, ShotMedia> = {}
+    seq = 1
+    scenes.forEach((s, i) => {
+      const newSceneId = 'S' + String(i + 1).padStart(2, '0')
+      s.id = newSceneId
+      const shots = Array.isArray(s.shots) ? s.shots : []
+      for (const sh of shots) {
+        if (!sh || typeof sh !== 'object') continue
+        const oldId = String(sh.id || '').replace(/\s+/g, '').toUpperCase()
+        const newId = 'SH' + String(seq).padStart(2, '0')
+        seq++
+        sh.id = newId
+        sh.scene = newSceneId
+        if (Array.isArray(sh.refs)) {
+          for (const r of sh.refs) {
+            if (!r || r.type !== 'prev_tail') continue
+            let fr = String(r.from_shot || '').replace(/\s+/g, '').toUpperCase()
+            if (!fr) {
+              const m = /^TAIL[_-]?(SH\d+)$/i.exec(String(r.asset || ''))
+              fr = m ? m[1].toUpperCase() : ''
+            }
+            const mappedFr = oldToNew[fr] || fr
+            if (mappedFr) {
+              r.from_shot = mappedFr
+              r.asset = 'TAIL_' + mappedFr
+            }
+          }
+        }
+        if (oldMedia[oldId] && oldToNew[oldId] === newId) {
+          nextMedia[newId] = oldMedia[oldId]
+        }
+      }
+      if (s.validation && Array.isArray(s.validation.issues)) {
+        s.validation = {
+          ...s.validation,
+          issues: s.validation.issues.map((msg) =>
+            String(msg).replace(/\bSH\d+\b/g, (tok) => oldToNew[tok] || tok),
+          ),
+        }
+      }
+    })
+    project.value.shot_media = nextMedia
   }
 
   function touchScene(i: number) {
@@ -239,14 +297,14 @@ export const useStoryStore = defineStore('story', () => {
     if (j < 0 || j >= arr.length) return
     const t = arr[i]; arr[i] = arr[j]; arr[j] = t
     renumber()
-    scheduleSave({ scenes: arr })
+    scheduleSave({ scenes: arr, shot_media: project.value.shot_media, keep_client_scene_validation: true })
   }
 
   function deleteScene(i: number) {
     if (!project.value) return
     project.value.scenes.splice(i, 1)
     renumber()
-    scheduleSave({ scenes: project.value.scenes })
+    scheduleSave({ scenes: project.value.scenes, shot_media: project.value.shot_media, keep_client_scene_validation: true })
   }
 
   /** 流式接口（/scene/stream、/storyboard/stream）在后端已自行落盘，这里只更新内存 */

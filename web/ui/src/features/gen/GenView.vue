@@ -176,11 +176,21 @@ const durOptions = computed(() => {
   }
   return arr
 })
-const videoSizeOptions = computed(() => {
-  const arr = SIZES.map(s => ({ k: s.k, label: s.label }))
-  for (const k of wb.customSizes.video) if (!arr.some(x => x.k === k)) arr.push({ k, label: k.replace('x', '×') + ' · 自定义' })
-  if (wb.form.size && !arr.some(x => x.k === wb.form.size)) arr.push({ k: wb.form.size, label: String(wb.form.size).replace('x', '×') + ' · 自定义' })
-  return arr
+const videoSizeGroups = computed(() => {
+  const groups: { label: string; items: { k: string; label: string }[] }[] = []
+  for (const s of SIZES) {
+    let g = groups.find(x => x.label === s.group)
+    if (!g) { g = { label: s.group, items: [] }; groups.push(g) }
+    g.items.push({ k: s.k, label: s.label })
+  }
+  const known = new Set(SIZES.map(s => s.k))
+  const extra: { k: string; label: string }[] = []
+  for (const k of wb.customSizes.video) if (!known.has(k)) extra.push({ k, label: k.replace('x', '×') + ' · 自定义' })
+  if (wb.form.size && !known.has(wb.form.size) && !extra.some(x => x.k === wb.form.size)) {
+    extra.push({ k: wb.form.size, label: String(wb.form.size).replace('x', '×') + ' · 当前' })
+  }
+  if (extra.length) groups.push({ label: '自定义分辨率', items: extra })
+  return groups
 })
 const imageSizeOptions = computed(() => {
   const arr = IMG_SIZES.map(s => ({ k: s.k, label: s.label }))
@@ -192,14 +202,14 @@ const isCustomVideo = computed(() => wb.customSizes.video.includes(wb.form.size)
 const isCustomImage = computed(() => wb.customSizes.image.includes(wb.imgParams.size))
 
 const customModal = reactive({
-  open: false, mode: 'video' as 'video' | 'image', w: 1024, h: 576, save: true,
+  open: false, mode: 'video' as 'video' | 'image', w: 1344, h: 768, save: true,
 })
 function openCustomSize(m: 'video' | 'image') {
   const cur = m === 'video' ? wb.form.size : wb.imgParams.size
   const mm = /^(\d+)x(\d+)$/.exec(String(cur))
   customModal.mode = m
-  customModal.w = mm ? +mm[1] : 1024
-  customModal.h = mm ? +mm[2] : (m === 'video' ? 576 : 1024)
+  customModal.w = mm ? +mm[1] : (m === 'video' ? 1344 : 1024)
+  customModal.h = mm ? +mm[2] : (m === 'video' ? 768 : 1024)
   customModal.save = true
   customModal.open = true
 }
@@ -211,7 +221,7 @@ function confirmCustomSize() {
   if (customModal.mode === 'image' && isComfy.value && (w > 2048 || h > 2048)) { toast('ComfyUI · z-image 单边最大 2048（建议 1024 左右）', 'err'); return }
   const k = `${w}x${h}`
   if (customModal.save) wb.addCustomSize(customModal.mode, k)
-  if (customModal.mode === 'video') wb.form.size = k
+  if (customModal.mode === 'video') wb.setVideoSize(k, true)
   else wb.imgParams.size = k
   customModal.open = false
   toast('已使用分辨率 ' + k.replace('x', '×') + (customModal.save ? '，并保存到常用' : ''), 'ok')
@@ -220,7 +230,7 @@ function onVideoSizeChange(e: Event) {
   const el = e.target as HTMLSelectElement
   const v = el.value
   if (v === '__custom__') { el.value = wb.form.size; openCustomSize('video'); return }
-  wb.form.size = v
+  wb.setVideoSize(v)
 }
 function onImageSizeChange(e: Event) {
   const el = e.target as HTMLSelectElement
@@ -715,7 +725,9 @@ function onJobCoverLoad(j: any, e: Event) {
                 <label class="lbl">分辨率</label>
                 <div class="row" style="gap:6px;flex-wrap:nowrap">
                   <select class="inp" style="min-width:0" :value="wb.form.size" @change="onVideoSizeChange">
-                    <option v-for="o in videoSizeOptions" :key="o.k" :value="o.k">{{ o.label }}</option>
+                    <optgroup v-for="g in videoSizeGroups" :key="g.label" :label="g.label">
+                      <option v-for="o in g.items" :key="o.k" :value="o.k">{{ o.label }}</option>
+                    </optgroup>
                     <option value="__custom__">＋ 自定义分辨率…</option>
                   </select>
                   <button v-if="isCustomVideo" class="btn sm ghost" title="删除这个自定义分辨率" @click="wb.removeCustomSize('video', wb.form.size)"><Icon name="trash" :size="13" /></button>
@@ -990,7 +1002,7 @@ function onJobCoverLoad(j: any, e: Event) {
         </div>
       </div>
       <div class="hint" style="margin-top:8px">
-        常用参考：1024×576（16:9）、768×1344（9:16）、1024×1024（1:1）、1344×768（横图）。
+        常用参考：1344×768（16:9 原生）、768×1344（9:16 原生）、1024×768（4:3）、768×1024（3:4）、768×768（1:1）。
         {{ customModal.mode === 'video' ? '视频宽高最好取 32 的倍数并接近 0.5–1.5MP。' : '' }}
       </div>
       <label class="row" style="margin-top:10px;cursor:pointer;font-size:12.5px">

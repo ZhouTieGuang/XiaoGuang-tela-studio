@@ -22,6 +22,7 @@ const creating = ref(false)
 const ASPECT_OPTIONS = [
   { id: '9:16', label: '9:16 竖屏', desc: '短视频 / 抖音竖屏（默认）', w: 9, h: 16 },
   { id: '16:9', label: '16:9 横屏', desc: '宽银幕 / B站横屏', w: 16, h: 9 },
+  { id: '3:4', label: '3:4 竖屏', desc: '竖版人像 / 小红书', w: 3, h: 4 },
   { id: '4:3', label: '4:3 横屏', desc: '经典影视横屏', w: 4, h: 3 },
   { id: '1:1', label: '1:1 方形', desc: '正方形画幅', w: 1, h: 1 },
 ]

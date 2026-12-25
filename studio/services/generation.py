@@ -6,7 +6,9 @@
 """
 from __future__ import annotations
 
+import copy
 import json
+import re
 import time
 
 from ..domain.media import project_aspect_info
@@ -34,6 +36,51 @@ def _render_storyboard_md(proj, only_scene=None):
     return _sb_render.render_storyboard_md(proj, only_scene)
 
 
+def _scene_index(scenes, scene_id):
+    sid = str(scene_id or "").strip().upper()
+    for i, sc in enumerate(scenes or []):
+        if isinstance(sc, dict) and str(sc.get("id") or "").strip().upper() == sid:
+            return i
+    return -1
+
+
+def _scene_start_no(proj, scene):
+    """本场第一个镜头的全局起始号：前面所有场次的镜头数 + 1（重生成中场场次也不乱序）。"""
+    scenes = proj.get("scenes") if isinstance(proj.get("scenes"), list) else []
+    idx = -1
+    for i, sc in enumerate(scenes):
+        if sc is scene:
+            idx = i
+            break
+    if idx < 0 and isinstance(scene, dict):
+        idx = _scene_index(scenes, scene.get("id"))
+    if idx < 0:
+        return _sb_norm.global_shot_no(proj) + 1
+    n = 1
+    for sc in scenes[:idx]:
+        if isinstance(sc, dict) and isinstance(sc.get("shots"), list):
+            n += sum(1 for s in sc["shots"] if isinstance(s, dict))
+    return n
+
+
+def _scene_prev_end_state(proj, scene):
+    """本场在 scenes 中紧邻的前一场最后一镜 end_state（不能拿后续场次或全片末镜冒充上一场）。"""
+    scenes = proj.get("scenes") if isinstance(proj.get("scenes"), list) else []
+    idx = -1
+    for i, sc in enumerate(scenes):
+        if sc is scene or (isinstance(sc, dict) and isinstance(scene, dict)
+                           and str(sc.get("id") or "").upper() == str(scene.get("id") or "").upper()):
+            idx = i
+            break
+    if idx <= 0:
+        return "（这是第一场，自由开场）"
+    prev_sc = scenes[idx - 1] if isinstance(scenes[idx - 1], dict) else {}
+    for s in reversed(prev_sc.get("shots") or []):
+        if isinstance(s, dict) and s.get("end_state"):
+            return str(s["end_state"])
+    return "（前一场 %s 尚未生成分镜，按本场剧本开头与大纲梗概自然衔接）" % (prev_sc.get("id") or "")
+
+
 def build_scene_storyboard(proj, scene, raw):
     """按场生成分镜：重编号 -> 合并资产/说话人 -> 结构校验 -> 渲染复检。"""
     if not isinstance(raw, dict):
@@ -49,13 +96,18 @@ def build_scene_storyboard(proj, scene, raw):
         speakers = proj["speakers"] = []
     added_assets = merge_assets(assets, raw.get("assets"), proj)
     added_speakers = _sb_norm.merge_speakers(speakers, raw.get("speakers"))
-    start = _sb_norm.global_shot_no(proj) + 1
+    start = _scene_start_no(proj, scene)
     renumbered, _next = _sb_norm.renumber_scene_shots(shots_raw, start)
     view = {"title": proj.get("title") or "未命名", "speakers": speakers,
             "assets": {g: (assets.get(g) if isinstance(assets.get(g), list) else [])
                        for g in ("characters", "props", "scenes")},
             "shots": renumbered}
     clean, validation = build_storyboard_project(view, proj)
+    scene_code = str((scene or {}).get("id") or "").strip().upper()
+    if scene_code:
+        for sh in clean["shots"]:
+            if isinstance(sh, dict):
+                sh["scene"] = scene_code
     validation["added_assets"] = added_assets
     validation["added_speakers"] = added_speakers
     try:
@@ -222,10 +274,14 @@ def storyboard_stream_events(cfg: dict, pid: str, scene_id: str, data: dict | No
 
     def save_scene(shots, validation):
         p2 = load_story_project(pid)
-        for sc in p2.get("scenes") or []:
-            if isinstance(sc, dict) and str(sc.get("id") or "").upper() == scene_id:
-                sc["shots"] = shots
-                sc["validation"] = validation
+        target_idx = _scene_index(p2.get("scenes"), scene_id)
+        if target_idx < 0:
+            raise ValueError("场次不存在：%s" % scene_id)
+        new_shots = copy.deepcopy(shots) if isinstance(shots, list) else []
+        for idx, sc in enumerate(p2.get("scenes") or []):
+            if idx == target_idx and isinstance(sc, dict):
+                sc["shots"] = new_shots
+                sc["validation"] = copy.deepcopy(validation) if isinstance(validation, dict) else {}
                 sc["generated"] = True
                 break
         # 只把本轮生成新增的资产/说话人按 code/id 合并进最新文档。
@@ -257,7 +313,94 @@ def storyboard_stream_events(cfg: dict, pid: str, scene_id: str, data: dict | No
                 dst_spk.append(s)
                 have_spk.add(sid)
         p2["speakers"] = dst_spk
+
+        # 按场次顺序统一重排全局镜号 SH01..SHN，避免重生成中间场次后镜号排在后一场之后或出现空洞。
+        # 未重生成场次的 shot_media（已绑成片）与 prev_tail from_shot 按 old_id -> new_id 迁移；
+        # 重生成场次是全新分镜内容，不把旧镜号上的成片自动套到新镜头上（旧成片仍保留在归档里）。
+        sc_list = p2.get("scenes") if isinstance(p2.get("scenes"), list) else []
+        old_media = {}
+        for k, v in (p2.get("shot_media") or {}).items():
+            if isinstance(v, dict):
+                old_media[str(k).strip().upper()] = copy.deepcopy(v)
+        final_ids = []
+        n = 1
+        for sc in sc_list:
+            cnt = sum(1 for s in (sc.get("shots") or []) if isinstance(s, dict)) if isinstance(sc, dict) else 0
+            final_ids.append(["SH%02d" % k for k in range(n, n + cnt)])
+            n += cnt
+        # 注意：未重生成场次的 prev_tail.from_shot 处于「落盘前 p2 的全局镜号」命名空间，
+        # 而目标场次新镜头的 prev_tail.from_shot 处于「new_shots 内部预编号」命名空间，两者可能重叠。
+        # 因此分开映射：非目标场次查 old_to_new；目标场次按本场内部位置（target_pos_map）取同行 final id。
+        old_to_new = {}        # 未重生成场次旧镜号 -> 最终新镜号（迁移 shot_media 与非目标场次 from_shot）
+        target_pos_map = {}    # 目标场次 new_shots 内部预编号 -> 本场内位置 pos
+        for idx, sc in enumerate(sc_list):
+            if not isinstance(sc, dict):
+                continue
+            for pos, (sh, new_id) in enumerate(zip(sc.get("shots") or [], final_ids[idx])):
+                if isinstance(sh, dict):
+                    old_id = re.sub(r"\s+", "", str(sh.get("id") or "")).upper()
+                    if idx == target_idx:
+                        if old_id and old_id not in target_pos_map:
+                            target_pos_map[old_id] = pos
+                    elif old_id and old_id not in old_to_new:
+                        old_to_new[old_id] = new_id
+        new_media = {}
+        for idx, sc in enumerate(sc_list):
+            if not isinstance(sc, dict):
+                continue
+            sc_code = str(sc.get("id") or "").strip().upper()
+            row = final_ids[idx]
+            for pos, sh in enumerate(sc.get("shots") or []):
+                if not isinstance(sh, dict):
+                    continue
+                old_id = re.sub(r"\s+", "", str(sh.get("id") or "")).upper()
+                sh["id"] = row[pos]
+                sh["scene"] = sc_code
+                for r in (sh.get("refs") or []):
+                    if not isinstance(r, dict) or not _sb_norm.is_prev_tail_ref(r):
+                        continue
+                    fr = re.sub(r"\s+", "", str(r.get("from_shot") or "")).upper()
+                    if not fr:
+                        am = re.match(r"^TAIL[_-]?(SH\d+)$", str(r.get("asset") or "").upper())
+                        fr = am.group(1) if am else ""
+                    if idx == target_idx:
+                        if fr in target_pos_map:
+                            new_fr = row[target_pos_map[fr]]
+                        elif pos > 0:
+                            new_fr = row[pos - 1]
+                        else:
+                            new_fr = fr
+                    else:
+                        new_fr = old_to_new.get(fr, fr)
+                    if new_fr:
+                        r["from_shot"] = new_fr
+                        r["asset"] = "TAIL_" + new_fr
+                if idx != target_idx and old_id in old_media:
+                    item = copy.deepcopy(old_media[old_id])
+                    cur = new_media.get(row[pos])
+                    if isinstance(cur, dict):
+                        for v in (item.get("videos") or []):
+                            if v not in (cur.setdefault("videos", [])):
+                                cur["videos"].append(v)
+                        if item.get("picked") and not cur.get("picked"):
+                            cur["picked"] = item["picked"]
+                    else:
+                        new_media[row[pos]] = item
+            if idx != target_idx:
+                val = sc.get("validation")
+                if isinstance(val, dict) and isinstance(val.get("issues"), list):
+                    val["issues"] = [
+                        re.sub(r"\bSH\d+\b", lambda m: old_to_new.get(m.group(0), m.group(0)), str(msg))
+                        for msg in val["issues"]
+                    ]
+        p2["shot_media"] = new_media
         return save_story_project(p2, pid)
+
+    def _saved_scene_shots(saved):
+        for sc in (saved or {}).get("scenes") or []:
+            if isinstance(sc, dict) and str(sc.get("id") or "").upper() == str(scene_id).upper():
+                return sc.get("shots") or []
+        return []
 
     try:
         assets_txt = ""
@@ -276,11 +419,11 @@ def storyboard_stream_events(cfg: dict, pid: str, scene_id: str, data: dict | No
         aspect_txt = "【项目画幅】%s %s（本片所有镜头的景别、构图与人物站位按%s画幅组织；不要写画幅比例词）\n\n" % (
             asp["aspect"], asp["orientation"], asp["orientation"])
         ctx = aspect_txt + style_txt + ("【本场剧本：%s %s】\n%s\n\n【全局资产库（优先复用编号）】\n%s\n【全局说话人】%s\n"
-               "【全局镜号】已有 %d 镜，本场从新镜号继续（你只需本场内从 SH01 顺序编号）\n"
+               "【全局镜号】全片现有 %d 镜（系统按场次顺序统一分配全局镜号，你只需本场内从 SH01 顺序编号）\n"
                "【承接上下文】上一场最后一镜结束状态：%s") % (
             scene.get("id"), scene.get("title"), scene.get("script"),
             assets_txt or "（空，全部新建）", spk_txt or "（空）",
-            _sb_norm.global_shot_no(proj), _sb_norm.last_end_state(proj) or "（这是第一场，自由开场）")
+            _sb_norm.global_shot_no(proj), _scene_prev_end_state(proj, scene))
         if c["provider"] == "mock":
             have_assets = any((proj.get("assets") or {}).get(g) for g in ("characters", "props", "scenes"))
             seed_assets = json.loads(json.dumps(MOCK_ASSETS)) if not have_assets else {}
@@ -295,7 +438,7 @@ def storyboard_stream_events(cfg: dict, pid: str, scene_id: str, data: dict | No
                 time.sleep(0.015)
             new_shots, validation = build_scene_storyboard(proj, scene, json.loads(raw))
             saved = save_scene(new_shots, validation)
-            yield {"scene": scene_id, "shots": new_shots, "validation": validation,
+            yield {"scene": scene_id, "shots": _saved_scene_shots(saved), "validation": validation,
                    "revision": saved.get("revision"), "updated_at": saved.get("updated_at"), "mock": True}
         else:
             messages = [
@@ -333,7 +476,7 @@ def storyboard_stream_events(cfg: dict, pid: str, scene_id: str, data: dict | No
                 try:
                     new_shots, validation = build_scene_storyboard(proj, scene, _extract_json(text))
                     saved = save_scene(new_shots, validation)
-                    yield {"scene": scene_id, "shots": new_shots, "validation": validation,
+                    yield {"scene": scene_id, "shots": _saved_scene_shots(saved), "validation": validation,
                            "revision": saved.get("revision"), "updated_at": saved.get("updated_at")}
                     done = True
                     break

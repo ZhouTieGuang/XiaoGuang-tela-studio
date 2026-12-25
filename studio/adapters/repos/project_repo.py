@@ -137,7 +137,8 @@ def save(pid: str, doc: dict, *, base_revision=None, now=None, snapshot: bool = 
         return out
 
 
-def save_patch(pid: str, patch: dict, *, base_revision=None, now=None, empty_guard=None) -> dict:
+def save_patch(pid: str, patch: dict, *, base_revision=None, now=None, empty_guard=None,
+               keep_client_scene_validation: bool = False) -> dict:
     """按保存语义合并 patch 后保存：键存在即采用、缺省继承旧值、PRODUCT_FIELDS 只认旧值。"""
     if not isinstance(patch, dict):
         raise ValueError("patch must be a dict")
@@ -148,7 +149,8 @@ def save_patch(pid: str, patch: dict, *, base_revision=None, now=None, empty_gua
         cur_rev = int(old.get("revision") or 0)
         if base_revision is not None and int(base_revision) != cur_rev:
             raise RevisionConflict(cur_rev)
-        merged = _p.merge_project_patch(old, patch)
+        merged = _p.merge_project_patch(old, patch,
+                                        keep_client_scene_validation=keep_client_scene_validation)
         if empty_guard is not None and not empty_guard(merged):
             raise RuntimeError("拒绝用空项目覆盖已有项目（可能是项目读取异常，请刷新页面后重试）")
         return save(pid, merged, base_revision=cur_rev, now=now, snapshot=True)

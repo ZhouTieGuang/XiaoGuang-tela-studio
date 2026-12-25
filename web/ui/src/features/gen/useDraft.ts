@@ -4,13 +4,15 @@ import { draft as draftApi } from '@/api'
 import { LS, uid } from '@/util'
 import { toast } from '@/toast'
 import {
-  REF_LIMITS, defForm, readAsDataUrl, loadImageEl, isIdeogram,
+  REF_LIMITS, defForm, readAsDataUrl, loadImageEl, isIdeogram, defaultVideoSize,
   type RefItem,
 } from './types'
 
 export function useDraft() {
   /* ---------- 表单 / 参数 ---------- */
   const form = reactive(Object.assign(defForm(), LS.get('form', {}) || {}))
+  /** 视频分辨率是否是用户手动选的（false = 跟随项目画幅中档默认，刷新后仍按项目画幅校准） */
+  const videoSizeManual = ref<boolean>(!!LS.get('videoSizeManual', false))
   const mode = ref<'video' | 'image'>(LS.get<string>('mode', 'video') === 'image' ? 'image' : 'video')
   const imgParams = reactive(Object.assign({ size: '1024x1024', seed: -1 as any, steps: '', extra: '' }, LS.get('imgParams', {}) || {}))
   const customSizes = ref<{ video: string[]; image: string[] }>(Object.assign({ video: [], image: [] }, LS.get('customSizes', {}) || {}))
@@ -390,16 +392,28 @@ export function useDraft() {
     return outArr
   }
 
+  /* ---------- 视频分辨率默认档（跟随项目画幅中档） ---------- */
+  /** 设定视频分辨率：manual=true 保留用户手选；false 表示回到项目画幅默认中档 */
+  function setVideoSize(size: string, manual = true) {
+    form.size = size
+    videoSizeManual.value = manual
+    LS.set('videoSizeManual', manual)
+  }
+  /** 按画幅落到默认中档（H3 原生） */
+  function applyDefaultVideoSize(aspect?: string) {
+    setVideoSize(defaultVideoSize(aspect), false)
+  }
+
   /* ---------- 自定义分辨率 ---------- */
   function addCustomSize(m: 'video' | 'image', size: string) {
     const arr = customSizes.value[m]
     if (!arr.includes(size)) arr.push(size)
     LS.set('customSizes', customSizes.value)
   }
-  function removeCustomSize(m: 'video' | 'image', size: string) {
+  function removeCustomSize(m: 'video' | 'image', size: string, videoFallback = '') {
     customSizes.value[m] = customSizes.value[m].filter(s => s !== size)
     LS.set('customSizes', customSizes.value)
-    if (m === 'video' && form.size === size) form.size = '1024x576'
+    if (m === 'video' && form.size === size) setVideoSize(videoFallback || defaultVideoSize(), false)
     if (m === 'image' && imgParams.size === size) imgParams.size = '1024x1024'
   }
 
@@ -407,6 +421,7 @@ export function useDraft() {
 
   return {
     form, mode, imgParams, customSizes, out, firstFrameIid, tailSelected,
+    videoSizeManual, setVideoSize, applyDefaultVideoSize,
     refs, labels, refCounts, draftSaving, draftSavedAt,
     makeRef, appendTokens, uploadDraftFile,
     addFiles, removeRef, clearRefs, moveRef, replaceRefFile,
