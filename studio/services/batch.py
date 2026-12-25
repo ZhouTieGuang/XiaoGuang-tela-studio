@@ -320,6 +320,46 @@ def _batch_asset_worker(pid: str, tela_url: str) -> None:
         _batch_finish("failed", "%s: %s" % (exc.__class__.__name__, exc))
 
 
+def _prefetch_next_shot_translation(cfg_now: dict, pid: str, items: list, cur_idx: int) -> None:
+    """批量生视频期间后台预翻译下一镜（只暖缓存，失败静默；不影响主流程）。"""
+    try:
+        if cur_idx + 1 >= len(items):
+            return
+        nxt = items[cur_idx + 1] or {}
+        nsid = str(nxt.get("key") or "").strip().upper()
+        if not nsid:
+            return
+        proj = normalize_story_project(load_story_project(pid))
+        media = (proj.get("shot_media") or {}).get(nsid) or {}
+        if isinstance(media, dict) and str(media.get("picked") or "").strip():
+            return
+        shot = None
+        for sc in (proj.get("scenes") or []):
+            for sh in ((sc or {}).get("shots") or []):
+                if isinstance(sh, dict) and str(sh.get("id") or "").upper() == nsid:
+                    shot = sh
+                    break
+            if shot:
+                break
+        if not shot:
+            return
+        prompt = str(shot.get("prompt") or "").strip()
+        if not prompt:
+            return
+        tail_slot = 0
+        for r in (shot.get("refs") or []):
+            if isinstance(r, dict) and r.get("type") == "prev_tail":
+                try:
+                    tail_slot = int(r.get("slot") or 0)
+                except (TypeError, ValueError):
+                    tail_slot = 0
+                break
+        from .translation import translate_video_prompt
+        translate_video_prompt(cfg_now, prompt, has_first_frame=bool(tail_slot), tail_slot=tail_slot, project=proj)
+    except Exception:
+        pass
+
+
 def _batch_shot_worker(pid: str, tela_url: str) -> None:
     data = _batch_snapshot() or {}
     items = data.get("items") or []
@@ -408,6 +448,9 @@ def _batch_shot_worker(pid: str, tela_url: str) -> None:
                     _batch_patch_item(idx, status="failed", error="视频任务提交后没有返回任务号")
                     continue
                 _batch_patch_item(idx, job=vjid, stage="视频生成中")
+                # 当前镜渲染期间后台预翻译下一镜，提交下一镜时可命中缓存
+                threading.Thread(target=_prefetch_next_shot_translation,
+                                 args=(cfg_now, pid, items, idx), daemon=True).start()
                 t0 = time.time()
                 final_job = None
                 while True:

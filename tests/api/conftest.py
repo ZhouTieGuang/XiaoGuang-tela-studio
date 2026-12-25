@@ -39,6 +39,8 @@ def api_env(tmp_path, monkeypatch):
     cfg["active_mode"] = "video"
     cfg["extra_listen"] = ""
     cfg["lan_token"] = "secret-token"
+    # 单元测试默认用 Mock LLM（不出网）；翻译层在 mock provider 下原样返回，专门测试可 monkeypatch
+    cfg["llm"] = {"provider": "mock", "model": "mock"}
     layout = core_config.apply_layout(cfg)
     paths.bootstrap_dirs(layout=layout)
     db.reset_cache()

@@ -31,6 +31,35 @@ def test_mock_roundtrip_clean_render_validate():
     assert "OK: no structural errors" in V.format_md_report(res)
 
 
+def test_mock_prompt_summary_does_not_repeat_dialogue():
+    prompt = N._mock_six_part("当阳桥", {"name": "张飞"}, {"name": "赵云"},
+                              "大哥先跪！", {"id": "S1", "name": "张飞"})
+    summary = prompt.split("summary:\n", 1)[1].split("\nretention_analysis:", 1)[0]
+    assert "大哥先跪！" in prompt.split("detailed_description:\n", 1)[1]
+    assert "大哥先跪！" not in summary
+    assert "“大哥先跪！”" not in prompt
+    assert "对白共" not in summary
+    assert summary.startswith("[reference generation] ")
+
+    tail_prompt = N._mock_six_part("当阳桥", {"name": "张飞"}, {"name": "赵云"},
+                                   tail_from="SH01")
+    tail_summary = tail_prompt.split("summary:\n", 1)[1].split("\nretention_analysis:", 1)[0]
+    assert tail_summary.startswith("[keyframe completion + reference generation] ")
+
+
+def test_compose_prompt_upgrades_prev_tail_summary_prefix():
+    assets, speakers = _bind_fixture()
+    refs = [{"slot": 1, "asset": "SC01"}, {"slot": 2, "asset": "C01"},
+            {"slot": 3, "asset": "C02"}, {"slot": 4, "type": "prev_tail", "from_shot": "SH01"}]
+    raw = _prompt_with_detailed("【开头状态】画面内：刘备在左、张飞在右。1.0s 二人对视。")
+    out = N.compose_prompt_with_assets(raw, refs, N.build_asset_map(assets), speakers=speakers)
+    assert "summary:\n[keyframe completion + reference generation] 测试。" in out
+
+    plain = refs[:-1]
+    out2 = N.compose_prompt_with_assets(raw, plain, N.build_asset_map(assets), speakers=speakers)
+    assert "summary:\n[reference generation] 测试。" in out2
+
+
 def test_validate_rendered_md_reports_breakage():
     clean, _ = _mock_clean()
     md = render.render_storyboard_md(clean)

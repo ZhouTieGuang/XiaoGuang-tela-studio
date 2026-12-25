@@ -17,6 +17,8 @@ export function useDraft() {
   const out = ref(Object.assign({ tpl: 'tela_{date}_{time}_{seed}', autoSave: true }, LS.get('out', {}) || {}))
   /** prev_tail 首帧承接：尾帧在服务端预填里作为 first_frame_iid 返回，提交视频时作为 first_frame 传 data URI */
   const firstFrameIid = ref('')
+  /** 是否勾选「沿用上一帧」：上一镜还没成片时也可先勾选，等尾帧就绪后再作为硬首帧发送 */
+  const tailSelected = ref(false)
   /** 草稿/预填写入代次：防止启动时的旧 loadDraft 响应覆盖刚应用的预填或刚保存的草稿 */
   let draftEpoch = 0
 
@@ -93,7 +95,7 @@ export function useDraft() {
       if (!kind) { skipped.bad++; continue }
       if (refs.value.length >= REF_LIMITS.total) { skipped.total++; continue }
       if (cnt[kind] >= REF_LIMITS[kind]) { skipped[kind]++; continue }
-      const r = makeRef(kind, f, f.name)
+      const r = makeRef(kind, f, f.name, kind === 'image' ? { custom: true } : {})
       refs.value.push(r)
       added.push(r)
       cnt[kind]++
@@ -152,6 +154,9 @@ export function useDraft() {
     r.bytes = file.size
     r.missing = false
     if (r.kind === 'image') {
+      r.custom = true
+      r.asset = undefined
+      r.iid = undefined
       const img = new Image()
       img.onload = () => { r.w = img.naturalWidth; r.h = img.naturalHeight }
       img.src = r.url
@@ -170,7 +175,8 @@ export function useDraft() {
   function draftRefMeta(r: RefItem) {
     return {
       id: r.id, kind: r.kind, name: r.name, bytes: r.bytes, w: r.w, h: r.h,
-      role: r.role, sizeMode: r.sizeMode, sizeMp: r.sizeMp, win: r.win,
+      role: r.role, asset: r.asset || '', iid: r.iid || '', custom: !!r.custom,
+      sizeMode: r.sizeMode, sizeMp: r.sizeMp, win: r.win,
       promptOnly: r.promptOnly, autoDesc: r.autoDesc || '',
     }
   }
@@ -198,6 +204,7 @@ export function useDraft() {
       prompt: form.prompt || '',
       refs: refs.value.map(draftRefMeta),
       first_frame_iid: firstFrameIid.value || '',
+      tail_selected: tailSelected.value,
     }
     const run = async () => {
       try {
@@ -219,11 +226,14 @@ export function useDraft() {
       if (ep !== draftEpoch) return
       const draft = d.draft || {}
       firstFrameIid.value = String(draft.first_frame_iid || '')
+      tailSelected.value = !!(draft.tail_selected || firstFrameIid.value)
       form.prompt = draft.prompt || ''
       refs.value = (draft.refs || []).filter((x: any) => x && x.id).map((x: any): RefItem => ({
         id: x.id, draftId: x.id, kind: x.kind || 'image', file: null,
         url: draftApi.fileUrl(x.id), name: x.name || '', bytes: x.bytes || 0,
-        w: x.w || 0, h: x.h || 0, role: x.role || '', sizeMode: x.sizeMode || 'match', sizeMp: x.sizeMp || 0.92,
+        w: x.w || 0, h: x.h || 0, role: x.role || '', asset: x.asset || undefined,
+        iid: x.iid || undefined, custom: !!x.custom,
+        sizeMode: x.sizeMode || 'match', sizeMp: x.sizeMp || 0.92,
         win: x.win || '', promptOnly: !!x.promptOnly, autoDesc: x.autoDesc || '',
         missing: x.hasFile === false, draftUploaded: x.hasFile !== false, restored: true,
       }))
@@ -250,6 +260,31 @@ export function useDraft() {
   }
 
   /* ---------- 提交 payload 构造 ---------- */
+  /** 将参考图统一转成可存入图片库的 PNG data URL（极大图缩到 2048 内，透明背景保留）。 */
+  async function imageToPngData(r: RefItem): Promise<{ data: string; w: number; h: number }> {
+    await ensureRefBlob(r)
+    const blob = r.file as Blob
+    const raw = await readAsDataUrl(blob)
+    try {
+      const img = await loadImageEl(raw)
+      const w = img.naturalWidth, h = img.naturalHeight
+      const edge = Math.max(w, h)
+      if (w > 0 && h > 0 && blob.type === 'image/png' && edge <= 2048 && blob.size <= 8 * 1024 * 1024) {
+        r.w = w; r.h = h
+        return { data: raw, w, h }
+      }
+      const k = Math.min(1, 2048 / Math.max(edge, 1))
+      const cw = Math.max(1, Math.round(w * k)), ch = Math.max(1, Math.round(h * k))
+      const cv = document.createElement('canvas')
+      cv.width = cw; cv.height = ch
+      cv.getContext('2d')!.drawImage(img, 0, 0, cw, ch)
+      r.w = cw; r.h = ch
+      return { data: cv.toDataURL('image/png'), w: cw, h: ch }
+    } catch {
+      return { data: raw, w: r.w || 0, h: r.h || 0 }
+    }
+  }
+
   async function imageToData(r: RefItem): Promise<string> {
     const raw = await readAsDataUrl(r.file as Blob)
     try {
@@ -371,12 +406,12 @@ export function useDraft() {
   function invalidateDraftLoad() { draftEpoch++ }
 
   return {
-    form, mode, imgParams, customSizes, out, firstFrameIid,
+    form, mode, imgParams, customSizes, out, firstFrameIid, tailSelected,
     refs, labels, refCounts, draftSaving, draftSavedAt,
     makeRef, appendTokens, uploadDraftFile,
     addFiles, removeRef, clearRefs, moveRef, replaceRefFile,
     scheduleDraftSave, cancelDraftTimer, saveDraftNow, loadDraft, invalidateDraftLoad,
-    ensureRefBlob, imageToData, buildRefs, buildPayload, buildImageRefs, buildImagePayload,
+    ensureRefBlob, imageToData, imageToPngData, buildRefs, buildPayload, buildImageRefs, buildImagePayload,
     addCustomSize, removeCustomSize, detectAutoDesc,
   }
 }

@@ -36,7 +36,7 @@ description: 当用户需要把选题、故事梗概、剧本、口播稿、产�
 4. **按 Tela 网格定帧数**：24fps，`17k + 5` 帧网格：5、22、39、56、73、90、107、124、141、158、175、192；向上取整；单镜上限 **192 帧 = 8.0s**。超 8s 拆镜，不要超限。校验脚本可通过 `frames` 字段自动检查。
 5. **确定每镜 refs 顺序**：逐镜写 `<Picture 1>`…`<Picture N>` 列表；**一个 `<Picture N>` 只放一张独立资产图**，禁止“赵云与白马”“远处包围圈、弓箭手与长矛兵”等多物合图。通常 `<Picture 1>` 是场景，后续为角色/道具。复用的场景/角色在 refs 里标注“复用”。
 6. **写六段式 H3 提示词**：严格按 `subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music` 输出，完整规则见 `references/h3-prompt-spec.md`。
-7. **补连续性**：下一镜如果承接上一镜，不能只写“承接”。要同步调整：出场人物位置与朝向、手持道具与服饰状态、场景残留物、光线/烟尘、身体动作起始状态，让上镜结束状态 = 下镜开头状态。同场相邻镜且开头直接延续上一镜结束瞬间时，可在 refs 最后加一个 `prev_tail` 尾帧槽（`TAIL_SHxx 上一镜结束帧`，Tela Studio 会自动抽取上一镜成片最后一帧）；它只承接状态、不替换 `<Picture 1>` 场景槽，规则见 `references/h3-prompt-spec.md` 第 7 节。
+7. **补连续性**：下一镜如果承接上一镜，不能只写“承接”。要同步调整：出场人物位置与朝向、手持道具与服饰状态、场景残留物、光线/烟尘、身体动作起始状态，让上镜结束状态 = 下镜开头状态。同场相邻镜且开头直接延续上一镜结束瞬间时，可在 refs 最后加一个 `prev_tail` 硬首帧槽（`TAIL_SHxx 上一镜结束帧`，Tela Studio 会自动抽取上一镜成片最后一帧作为 `--first-frame` 第 0 帧）；项目稿保留该槽、不替换 `<Picture 1>` 场景槽，发送稿会移除尾帧的 `<Picture K>`/`<Subject N>` 引用，summary 用 `[keyframe completion + reference generation]` 开头，规则见 `references/h3-prompt-spec.md` 第 7 节。
 8. **写资产库与出图提示词**：每个入槽资产都要有对应条目；已有参考图明确标“沿用现图”，不要擅自重写提示词导致换脸换形；需出图的资产给出可直接复制的提示词与负面词。资产库单独成文档，包含资产总表、通用规范、人物 C / 道具 P / 场景 SC 提示词和出图顺序建议。风格有冲突时在复核结论里明确标注。
 9. **分镜单独成文档**：分镜文档包含版本说明与传图规则、资产编号速查、Tela 参数口径、场镜总览、分镜正文（每镜 fields + 六段式 prompt）、分镜–资产双向对照表、逐镜核对与风险提示。两份文档用同一套 `C/P/SC` 编号和文件名互相引用。
 10. **如用户明确要求生图**：按 `references/tela-image-generation.md` 调用 Tela 自带图片模型（Ideogram 4.6），默认在 Tela Studio 图片模式或本地 `tela serve` 的 `/v1/images/generations`；不要把 `image_gen` 等外部工具作为默认生图路径。
@@ -49,12 +49,12 @@ description: 当用户需要把选题、故事梗概、剧本、口播稿、产�
 - `subject_definitions` 与 `retention_analysis` 里的 Subject 编号必须连续、从 1 开始、与 `<Picture N>` 一一对应。
 - 分镜里每个 `<Picture N>` 都必须在 refs 表里有定义；不得引用不存在的场景名或资产名。
 - 运镜/景别/转场必须写进 `[Shot 1]` 的动作时间线，不要另起【镜头】段；只有真的发生镜内硬切才用 `[Shot 2] At 00:SS.mmm`。
-- 对白写成 `角色（S#）...：<d>[Chinese] 台词</d>`，**只写在 `detailed_description` 的时间线里**；`overall_soundscape` 只写环境音与动作音，禁止出现台词文本、说话人编号或 `<d>` 标签。建立全局说话人表（S1、S2…），每镜 summary/总览中的“对白 N 字”必须与实际台词字数一致。无对白写“无”。
+- 对白写成 `<Subject N> (S#) 角色名说道：<d>[Chinese] 台词</d>`（N 是该说话人在本镜 refs 的槽位号减 1；本镜首次发声在标签外补简洁声音身份），**只写在 `detailed_description` 的时间线里**；`summary` 用一两句话概括本镜事件、动作与节奏（如有对白写清说话动作，不摘抄台词原文，不写引号台词或“对白共N字”统计）；普通镜头 summary 以 `[reference generation]` 开头，含 `prev_tail` 硬首帧时以 `[keyframe completion + reference generation]` 开头；只使用 `<Subject N>`，禁止 `<Object N>` 等未定义标签；`<d>` 内只写台词和正常句读（，。！？），不要用破折号“——”、双连字符“--”拖长音；`<d>` 外不要用引号重复台词，不要把音量、情绪类的独立短评单独放在冒号或引号前；`overall_soundscape` 只写环境音与动作音，禁止出现台词文本、说话人编号或 `<d>` 标签。建立全局说话人表（S1、S2…），跨镜不复用冲突编号。
 - 每镜 `detailed_description` 必须有 `【开头状态】`、带时间码的连续动作、`【物理反馈】`、`【结束状态】`，结束状态写“画面无字幕、无水印”。
 - `non_diegetic_music: N/A`，除非用户明确要求配乐并给出方向。
 - 不编造资产：没有的资产要么补出图提示词并在资产库登记，要么复用已有资产，绝不把不存在的图塞进 `<Picture N>`。
 - 资产槽位只放“单资产图”；临时动作元素（如绊马索、浅坑、人群、烟尘）如果无独立参考图，就写入文字描述并在复核里列明。
-- **上一镜尾帧参考（可选）**：`prev_tail` 固定放 refs 最后一个槽位（`<Picture N>` 对应 `TAIL_SHxx`），`subject_definitions` 必须写“中的上一镜结束帧，仅承接姿态、站位、道具位置与光线时刻；不复刻景别、构图与背景，场景空间以 `<Picture 1>` 为准”，不得把它当首帧或场景槽。
+- **上一镜硬首帧（可选）**：`prev_tail` 固定放 refs 最后一个槽位（项目稿 `<Picture N>` 对应 `TAIL_SHxx`）；Tela 预填时会抽取上一镜成片最后一帧，作为 `--first-frame` 第 0 帧硬首帧，发送稿不占 `<Picture K>` 槽。系统自动生成的 `subject_definitions` 写“本镜硬首帧（上一镜结束帧）：第 0 帧以该首帧为准，保持其景别、构图、人物站位、朝向与场景布局；后续动作从首帧自然延续”，发送前会移除尾帧的 `<Picture K>`/`<Subject N>` 引用与 retention 首帧行；summary 必须用 `[keyframe completion + reference generation]` 开头，`detailed_description` 不引用尾帧槽标签，也不自行写【首帧约束】（由系统预填/发送时补充）。
 - **生图工具**：默认只用 Tela 自带图片模型 Ideogram 4.6；禁止在未说明的情况下改用外部 `image_gen`/第三方模型。模型不可用或未加载时报告环境问题，不静默换模型。
 - 资产库文档与分镜文档分离时，两份文档必须互相写明文件名；分镜文档里的 `<Picture N>` 资产编号必须能在资产库汇总表中查到。
 

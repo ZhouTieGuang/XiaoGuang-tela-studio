@@ -25,7 +25,7 @@ subject_definitions:
 ...
 
 summary:
-[reference generation] 一句话概括本镜事件、动作、对白字数与时长适配。
+[reference generation] 一句话概括本镜事件、动作与画面节奏（普通镜头用此前缀；含 prev_tail 硬首帧的镜头改为 [keyframe completion + reference generation]，不写“对白共N字”等编辑统计）。
 
 retention_analysis:
 <Scene 1> (贯穿 [Shot 1]): [场景保留点] fully_preserved from <Picture 1>。
@@ -47,23 +47,22 @@ non_diegetic_music: N/A
 
 - `<Scene 1>` 永远对应 `<Picture 1>`，写场景名 + 保持项（布局、地形、光线、色调）。
 - `<Subject N>` 对应 `<Picture N+1>`；编号连续、从 1 开始；与 refs 表数量一致。
-- 可选的上一镜尾帧参考 `prev_tail` 固定放最后一个槽位（如 `<Picture 4>` 对应 `TAIL_SH01`），同样按 `<Subject 3>: <Picture 4>` 编号；正文必须写明“中的上一镜结束帧，仅承接姿态、站位、道具位置与光线时刻；不复刻景别、构图与背景，场景空间以 `<Picture 1>` 为准”。
+- 可选的上一镜尾帧参考 `prev_tail` 固定放最后一个槽位（如 `<Picture 4>` 对应 `TAIL_SH01`），同样按 `<Subject 3>: <Picture 4>` 编号；`subject_definitions` 写“本镜硬首帧（上一镜结束帧）：第 0 帧以该首帧为准，保持其景别、构图、人物站位、朝向与场景布局；后续动作从首帧自然延续”。发送稿中该槽作为 `--first-frame` 硬首帧使用，会移除对应的 `<Picture K>`/`<Subject N>` 引用。
 - 只写“保持/不变”的锁定项，不写本镜新动作。
 - 复用的角色/场景可注明“（与 SHxx 同一角色/场景）”。
 
 ### summary
 
-- 以 `[reference generation]` 开头。
-- 覆盖：本镜发生了什么、关键动作、对白字数、为何需要该时长。
-- 无对白写“本镜无对白”。
-- 字数必须与 `detailed_description` 中 `<d>` 内实际汉字数一致。
+- 普通镜头以 `[reference generation]` 开头；含 `prev_tail` 硬首帧的镜头以 `[keyframe completion + reference generation]` 开头。
+- 覆盖：本镜发生了什么、关键动作与画面节奏。有对白时写清说话动作，但不摘抄台词原文、不写引号台词，也不写“对白共N字”这类字数统计；无对白只写画面动作。
+- 所有台词原文只写在 `detailed_description` 的 `<d>` 标签内。
 
 ### retention_analysis
 
 - 必须覆盖 `<Scene 1>` 和全部 `<Subject N>`。
 - 每行格式：`<Subject N> (贯穿 [Shot 1]): 保留点 fully_preserved from <Picture N+1>。`
 - 跨镜承接时，保留点写“与 SHxx 同一场景/服装状态/道具位置”。
-- `prev_tail` 槽位写：`<Subject N> (贯穿 [Shot 1]): 仅承接上一镜尾帧的姿态、道具位置与光线时刻，不沿用其景别与构图 from <Picture N+1>.`
+- `prev_tail` 槽位写：`<Subject N> (贯穿 [Shot 1]): 首帧承接上一镜尾帧的构图、景别、站位与朝向 from <Picture N+1>.`（发送稿会移除该行）。
 
 ### detailed_description
 
@@ -71,7 +70,7 @@ non_diegetic_music: N/A
 - 必含 `【开头状态】`、逐 0.5s 左右时间码动作、`【物理反馈】`、`【结束状态】`。
 - 景别、机位、推拉摇移、跟随、俯仰等运镜全部写在时间线里，不另设【镜头】段。
 - 动作要具体可拍：身体重心、手部、兵器、马匹/道具运动、尘土、布料反馈。
-- 台词格式：`角色（S#）语气说道：<d>[Chinese] 台词</d>`；画外音标注“（画外）”。
+- 台词格式：`<Subject N> (S#) 角色名说道：<d>[Chinese] 台词</d>`，N 为说话人在本镜 refs 的槽位号减 1；本镜首次发声在标签外补简洁声音身份；画外音写 `角色名 (S#)（画外）说道`。只允许使用定义过的 `<Subject N>`，禁止 `<Object N>` 等未定义标签。
 - 结束状态必须标“画面无字幕、无水印”；无血腥、无伤口特写（除非题材需要）。
 - 不要写“完美、震撼、电影感爆棚”等抽象评价，写可见画面。
 
@@ -117,14 +116,16 @@ non_diegetic_music: N/A
 - `<d>[Chinese] 台词</d>` 内的文字即实际对白，不要在其中写标点以外说明。
 - 语速参考：正常 3–4 字/秒，紧张/动作段 2–3 字/秒；每镜对白字数 ≤ 时长×4，避免嘴型赶不上。
 
-## 7. 上一镜尾帧参考（prev_tail，可选）
+## 7. 上一镜硬首帧（prev_tail，可选）
 
-只用于**同一场相邻镜头、本镜开头直接延续上一镜结束瞬间**（姿态、站位、手持道具、光线时刻一致）；本场第一镜、反打、换景、换主体或时间跳跃不加。尾帧只作状态参考，**不替换 `<Picture 1>` 场景槽**，避免上一镜是特写/中景时把场景带丢。
+只用于**同一场相邻镜头、本镜开头直接延续上一镜结束瞬间**（姿态、站位、手持道具、光线时刻一致）；本场第一镜、反打、换景、换主体或时间跳跃不加。项目稿中尾帧槽固定放 refs 最后、**不替换 `<Picture 1>` 场景槽**；Tela 预填时会抽取上一镜成片最后一帧，作为 `--first-frame` 第 0 帧硬首帧，**发送稿不占 `<Picture K>` 槽**。
 
 - refs 最后追加一槽：`| refs 顺序 | ...；`<Picture 4>` TAIL_SH01 上一镜结束帧（承接 SH01） |`
-- subject_definitions：`<Subject 3>: <Picture 4> 中的上一镜结束帧，仅承接人物姿态、站位朝向、衣饰状态、道具位置与光线时刻；不复刻其景别、构图和虚化背景，场景空间、光色与布局以 <Picture 1> 为准。`
-- retention_analysis：`<Subject 3> (贯穿 [Shot 1]): 仅承接上一镜尾帧的姿态、道具位置与光线时刻，不沿用其景别与构图 from <Picture 4>.`
-- Tela Studio 预填时会自动抽取上一镜成片视频的最后一帧作为该槽参考图；若上一镜尚未绑定成片，会提示缺失。
+- subject_definitions：`<Subject 3>: <Picture 4> 本镜硬首帧（上一镜结束帧）：第 0 帧以该首帧为准，保持其景别、构图、人物站位、朝向与场景布局；后续动作从首帧自然延续。`
+- retention_analysis：`<Subject 3> (贯穿 [Shot 1]): 首帧承接上一镜尾帧的构图、景别、站位与朝向 from <Picture 4>.`
+- summary：以 `[keyframe completion + reference generation]` 开头；`detailed_description` 的【开头状态】只写画面内人物所在区域与人数（静态朝向/姿态/景别以首帧为准），需要指代开场画面时写“本镜硬首帧/首帧”，不要把尾帧槽写成 `<Subject N>`/`<Picture N>` 或当作新增人物，也不要自行编写【首帧约束】（系统预填/发送时补充）。
+- 发送稿会移除尾帧的 `<Subject N>`/`<Picture K>` 行与引用，把首帧约束写为“第 0 帧与本镜硬首帧完全一致”，并将 summary 前缀升级为 `[keyframe completion + reference generation]`。
+- Tela Studio 预填时会自动抽取上一镜成片视频的最后一帧作为硬首帧；若上一镜尚未绑定成片，会提示缺失。
 
 ## 8. 完整示例骨架（仅结构示范）
 
@@ -136,7 +137,7 @@ subject_definitions:
 <Subject 3>: <Picture 4> 中的阿斗与襁褓，保持其面容、襁褓结构、布料颜色和包裹方式完全不变。
 
 summary:
-[reference generation] 赵云走入断墙角落，糜夫人将阿斗双手递出，赵云稳稳接住；对白共8字，适配约6.6秒自然表演。
+[reference generation] 赵云走入断墙角落，糜夫人将阿斗双手递出，赵云稳稳接住，镜头缓慢推近两人；含 prev_tail 硬首帧时改用 [keyframe completion + reference generation] 开头。
 
 retention_analysis:
 <Scene 1> (贯穿 [Shot 1]): 断墙、残木、碎石、左侧入画通道和冷暖光线 fully_preserved from <Picture 1>。
@@ -145,7 +146,7 @@ retention_analysis:
 <Subject 3> (贯穿 [Shot 1]): 阿斗襁褓颜色、包裹结构和体积 fully_preserved from <Picture 4>。
 
 detailed_description:
-[Shot 1] 【开头状态】0.0s 中近景平视固定，糜夫人坐在断墙旁，怀中抱着阿斗，赵云尚未入画。0.5s 赵云从画面左侧走入，镜头缓慢右移跟随。... 【物理反馈】... 【结束状态】... 画面无字幕、无水印。
+[Shot 1] 【开头状态】0.0s 中近景平视固定，糜夫人坐在断墙旁，怀中抱着阿斗，赵云尚未入画。0.5s <Subject 1> (S1) 赵云从画面左侧走入，镜头缓慢右移跟随，说道：<d>[Chinese] 夫人莫慌。</d> ... 【物理反馈】... 【结束状态】... 画面无字幕、无水印。
 
 overall_soundscape:
 断墙外风声，远处厮杀声，脚步踩碎石声，襁褓布料摩擦声。

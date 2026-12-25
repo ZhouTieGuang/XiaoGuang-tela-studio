@@ -20,7 +20,7 @@ from urllib.parse import urlsplit, urlencode
 from ..core import paths as _paths
 from ..core.config import job_cfg_snapshot
 from ..runtime.events import HUB as _EVENT_HUB
-from ..runtime.scheduler import JobCancelled, SCHEDULER
+from ..runtime.scheduler import JobCancelled, JobError, SCHEDULER
 from ..core.constants import COMFY_DEFAULTS, IMAGE_MODEL_FILE
 from ..core.runtime import RT, upstream_headers
 from ..domain.assets.sensitive import GORE_TEXT_RE
@@ -28,6 +28,7 @@ from .image_store import image_paths, image_save
 from .story import active_project_id, load_story_project, normalize_story_project, find_asset_in, bind_asset_image
 from .style import sensitive_asset_proxy_kind, compose_asset_prompt
 from .tela_process import served_mode_error
+from .translation import TranslationError, translate_image_prompt
 
 
 def comfy_cfg(cfg: dict) -> dict:
@@ -414,7 +415,8 @@ def image_job_public(job: dict) -> dict:
         "createdAt": created,
         "updatedAt": finished or started or created,
         "owner": payload.get("owner") if isinstance(payload.get("owner"), dict) else {"type": "gen"},
-        "prompt": payload.get("prompt") or "",
+        "prompt": payload.get("prompt_zh") or payload.get("prompt") or "",
+        "prompt_en": (payload.get("prompt") or "") if payload.get("prompt_zh") else "",
         "size": payload.get("size") or "",
         "seed": payload.get("seed"),
         "steps": payload.get("steps"),
@@ -534,6 +536,7 @@ def gen_image_worker(job_payload: dict, cfg: dict, tela_url: str, sched_ctx=None
             sched_ctx.check_cancelled()
         provider = job.get("provider") or "comfyui"
         prompt = job.get("prompt") or ""
+        prompt_zh = str(job.get("prompt_zh") or "")
         size = job.get("size") or "1024x1024"
         seed = job.get("seed")
         steps = job.get("steps")
@@ -550,10 +553,19 @@ def gen_image_worker(job_payload: dict, cfg: dict, tela_url: str, sched_ctx=None
             except Exception as exc:
                 retry_prompt = ""
                 if _is_image_policy_error(str(exc)):
-                    retry_prompt = _image_safe_retry_prompt(prompt, owner, cfg)
+                    retry_prompt = _image_safe_retry_prompt(prompt_zh or prompt, owner, cfg)
                 if not retry_prompt or retry_prompt == prompt:
                     raise
-                prompt = retry_prompt
+                # 内容审核重试产生的中文合规稿也必须先译成英文再发给模型
+                try:
+                    from ..core.config import load_config
+                    retry_cfg = load_config() or cfg
+                    retry_en = translate_image_prompt(retry_cfg, retry_prompt, project=None)
+                    prompt = str(retry_en.get("prompt_en") or "").strip()
+                    if not prompt:
+                        raise TranslationError("合规重试提示词翻译为空")
+                except Exception as terr:  # noqa: BLE001
+                    raise JobError("图片审核重试提示词翻译失败：%s" % terr, code="translation_failed") from exc
                 cb(15, "触发内容审核，改用合规描述重试…")
                 res = tela_image_generate(cfg, tela_url, prompt, size=size, seed=seed, steps=steps,
                                           refs_data=refs_data, progress_cb=cb)
@@ -565,7 +577,8 @@ def gen_image_worker(job_payload: dict, cfg: dict, tela_url: str, sched_ctx=None
               format(int(time.time() * 1000) % 0xFFFFFF, "x")
         data_url = "data:image/png;base64," + base64.b64encode(res["blob"]).decode("ascii")
         meta = {
-            "id": iid, "createdAt": int(time.time()), "prompt": prompt, "size": res.get("size") or size,
+            "id": iid, "createdAt": int(time.time()), "prompt": prompt, "prompt_zh": prompt_zh,
+            "size": res.get("size") or size,
             "w": res.get("w") or 0, "h": res.get("h") or 0, "seed": res.get("seed") if res.get("seed") is not None else "",
             "model": res.get("model") or "", "steps": res.get("steps") or "", "sampler": res.get("sampler") or "",
             "cfg": res.get("cfg", ""), "shift": res.get("shift", ""),
@@ -621,11 +634,14 @@ def gen_image_submit(cfg: dict, tela_url: str, body: dict) -> tuple:
         o["project"] = str(owner.get("project"))
     owner = o
     # 资产生图：按资产类型套风格锚句（场景/道具去掉人物相关词），清理冲突画幅并统一追加正确画幅
+    project_ctx = None
     if owner["type"] == "asset" and owner.get("code"):
         try:
-            prompt = compose_asset_prompt(prompt, load_story_project(owner.get("project") or active_project_id()), owner["code"])
+            project_ctx = load_story_project(owner.get("project") or active_project_id())
+            project_ctx = normalize_story_project(project_ctx)
+            prompt = compose_asset_prompt(prompt, project_ctx, owner["code"])
         except Exception:
-            pass
+            project_ctx = None
     # 参考图：ref_iids 从图片库读文件转 dataURL；refs_data 直接是前端给的 dataURL（工作台参考素材用）
     refs_data = []
     for iid in [str(x) for x in (body.get("ref_iids") or []) if x][:4]:
@@ -647,6 +663,17 @@ def gen_image_submit(cfg: dict, tela_url: str, body: dict) -> tuple:
         if err:
             code = "runtime_not_ready" if "未就绪" in err else "model_mismatch"
             return (503 if code == "runtime_not_ready" else 409), {"ok": False, "error": err, "code": code}
+    # 中文源稿保留；发给图片模型的是 Ideogram 4.6 自然英文提示词
+    prompt_zh = prompt
+    try:
+        tr = translate_image_prompt(cfg, prompt_zh, project=project_ctx)
+        prompt = str(tr.get("prompt_en") or "").strip()
+        if not prompt:
+            raise TranslationError("图片英文翻译为空")
+    except TranslationError as exc:
+        return 502, {"ok": False, "error": "英文翻译失败：%s" % exc, "code": "translation_failed"}
+    except Exception as exc:  # noqa: BLE001
+        return 502, {"ok": False, "error": "英文翻译失败：%s" % exc, "code": "translation_failed"}
     jid = "gi_" + base64.b32encode(os.urandom(6)).decode("ascii").lower().replace("=", "")[:8]
     if refs_data and provider == "tela":
         with GEN_REFS_LOCK:
@@ -663,6 +690,9 @@ def gen_image_submit(cfg: dict, tela_url: str, body: dict) -> tuple:
         sched_job = SCHEDULER.submit(
             "image.generate",
             payload={"legacy_id": jid, "provider": provider, "owner": owner, "prompt": prompt,
+                     "prompt_zh": prompt_zh,
+                     "translation": {"cached": tr.get("cached"), "translated": tr.get("translated"),
+                                     "mock": bool(tr.get("mock"))},
                      "size": size, "seed": seed, "steps": steps if steps not in ("", None) else None,
                      "model": model, "requested_refs": len(refs_data),
                      "cfg": cfg_snap, "tela_url": tela_url},

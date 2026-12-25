@@ -13,7 +13,7 @@ from ..core import paths as _paths
 from ..core.runtime import RT, valid_job_id
 
 
-IMAGE_FIELDS = ("id", "createdAt", "prompt", "size", "w", "h", "seed", "model", "steps", "sampler", "cfg", "shift", "refsCount", "elapsed")
+IMAGE_FIELDS = ("id", "createdAt", "prompt", "prompt_zh", "name", "origin", "size", "w", "h", "seed", "model", "steps", "sampler", "cfg", "shift", "refsCount", "elapsed")
 
 
 def images_dir(cfg: dict) -> str:

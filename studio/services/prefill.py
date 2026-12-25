@@ -2,6 +2,7 @@
 """镜头生视频预填：按分镜 refs 汇总参考图/上一镜尾帧（硬首帧），并适配 first_frame 提示词。"""
 from __future__ import annotations
 
+import os
 import re as _re
 
 from ..domain.media import project_video_size
@@ -11,6 +12,7 @@ from ..domain.storyboard.normalize import (
     is_prev_tail_ref,
 )
 from .archive import tail_frame_image
+from .image_store import image_paths
 
 
 def find_shot_in_project(proj: dict, sid: str):
@@ -153,7 +155,16 @@ def shot_prefill_payload(cfg: dict, proj: dict, sid: str):
             if not iid:
                 missing.append("上一镜尾帧 %s（需先生成并绑定 %s 成片）" % (from_sid or "?", from_sid or "上一镜"))
             continue
-        code = str(r.get("asset") or "").upper()
+        code = str(r.get("asset") or "").strip().upper()
+        iid = str(r.get("iid") or "").strip()
+        is_custom = str(r.get("type") or "").strip().lower() == "custom" or (not code and bool(iid))
+        if is_custom:
+            name = str(r.get("name") or "").strip()[:80] or "参考图"
+            png, _meta, _part = image_paths(cfg, iid) if iid else ("", "", "")
+            if not iid or not os.path.isfile(png):
+                missing.append(name)
+            refs.append({"slot": r.get("slot"), "type": "custom", "asset": "", "name": name, "iid": iid})
+            continue
         a = None
         for g in ("characters", "props", "scenes"):
             for x in ((proj.get("assets") or {}).get(g) or []):

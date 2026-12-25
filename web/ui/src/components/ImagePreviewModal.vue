@@ -34,7 +34,7 @@ async function doAddRef() {
       <span v-if="it.model" class="mono"><b>{{ String(it.model).replace('.safetensors', '') }}</b></span>
     </div>
     <img class="preview-img" :src="wb.imageUrl(it)" alt="" />
-    <p v-if="it.prompt" class="muted small" style="margin:10px 0 0;max-height:90px;overflow:auto;line-height:1.6">{{ it.prompt }}</p>
+    <p v-if="it.prompt_zh || it.prompt" class="muted small" style="margin:10px 0 0;max-height:90px;overflow:auto;line-height:1.6">{{ it.prompt_zh || it.prompt }}</p>
     <template #foot>
       <button v-if="ctx && ctx.type === 'asset'" class="btn ok" :disabled="ctx.bound.includes(it.id)"
               @click="wb.bindImageToAsset(it)">

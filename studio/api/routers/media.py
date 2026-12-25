@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import time
+import uuid
 
 from fastapi import APIRouter, Body, Query
 from fastapi.responses import FileResponse
@@ -32,6 +33,38 @@ router = APIRouter(tags=["media"])
 def list_images():
     cfg = context.cfg()
     return {"images": image_store.images_list(cfg), "dir": image_store.images_dir(cfg)}
+
+
+@router.post("/images")
+def import_image(body: dict = Body(...)):
+    """把片场添加的自定义参考图登记进图片库，供分镜参考槽持久化/预填/批量生成复用。"""
+    if not isinstance(body, dict):
+        raise ApiError(400, "bad_image_payload", "请求内容应为对象")
+    data = body.get("data")
+    if not isinstance(data, str) or not data.startswith(("data:image/png;base64,", "data:image/jpeg;base64,",
+                                                          "data:image/jpg;base64,", "data:image/webp;base64,")):
+        raise ApiError(400, "bad_image_data", "参考图必须是 PNG / JPEG / WebP 的 data URL")
+    if len(data) > 40 * 1024 * 1024:
+        raise ApiError(413, "image_too_large", "参考图过大（上限约 30MB）")
+    meta = {
+        "id": "ref_" + uuid.uuid4().hex[:12],
+        "data": data,
+        "createdAt": int(time.time()),
+        "name": str(body.get("name") or "").strip()[:80],
+        "origin": "shot_ref",
+    }
+    for key in ("w", "h"):
+        try:
+            val = int(body.get(key) or 0)
+        except (TypeError, ValueError):
+            val = 0
+        if val > 0:
+            meta[key] = val
+    try:
+        saved = image_store.image_save(context.cfg(), meta)
+    except ValueError as exc:
+        raise ApiError(400, "image_save_failed", str(exc))
+    return {"ok": True, "image": saved}
 
 
 @router.delete("/images/{iid}")

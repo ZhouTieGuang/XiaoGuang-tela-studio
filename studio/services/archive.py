@@ -390,6 +390,17 @@ def archive_start(cfg: dict, jid: str, tela_url: str, meta=None, tela_id: str = 
     mp4, _, _ = archive_paths(d, jid)
     if meta:
         try:
+            meta = dict(meta)
+            mo = meta.get("owner") if isinstance(meta.get("owner"), dict) else {}
+            if not (mo.get("type") == "shot" and mo.get("shot") and mo.get("project")):
+                try:
+                    job = next((j for j in (jobs_load().get("jobs") or [])
+                                if isinstance(j, dict) and j.get("id") == jid), None)
+                except Exception:
+                    job = None
+                jo = job.get("owner") if isinstance(job, dict) and isinstance(job.get("owner"), dict) else {}
+                if jo.get("type") == "shot" and jo.get("shot") and jo.get("project"):
+                    meta["owner"] = {"type": "shot", "shot": jo.get("shot"), "project": jo.get("project")}
             archive_save_meta(cfg, jid, meta)
         except OSError:
             pass

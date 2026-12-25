@@ -218,6 +218,7 @@ export function useVideoJobs(ctx: {
     archiveStart(j.id, {
       prompt: j.prompt || '', size: j.size || '', frames: j.frames || null, seed: j.seed ?? null,
       model: j.model || '', created_at: j.createdAt || null, elapsed: j.elapsed ?? null, first_frame: !!j.first_frame,
+      owner: j.owner || undefined,
     }).catch(() => {})
     // 归档完成由 SSE media.created 事件驱动 refreshArchive()，这里不再定时轮询
   }

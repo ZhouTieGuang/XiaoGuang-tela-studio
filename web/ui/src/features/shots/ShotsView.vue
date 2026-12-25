@@ -96,6 +96,14 @@ function refInfo(r: any) {
     }
   }
   const a = story.findAsset(String(r.asset || ''))
+  if (r.type === 'custom' || (!r.asset && r.iid)) {
+    return {
+      cls: 'ok',
+      text: `P${slot} 参考 ${r.name || ''}`.trim(),
+      suffix: '✓',
+      title: '片场自定义参考图（已存入图片库，随分镜预填加载）',
+    }
+  }
   const has = !!(a && a.picked)
   return {
     cls: has ? 'ok' : 'warn',
@@ -139,8 +147,7 @@ function tailDisabled(s: Shot) {
   if (wb.tailShotBusy[s.id] || isShotRunning(s) || batchRunning.value || !!submittingShot.value) return true
   const info = tailInfo(s)
   if (!info.prevId) return true
-  if (info.hasTail) return false
-  return !info.prevReady
+  return false
 }
 function tailHint(s: Shot) {
   const info = tailInfo(s)
@@ -484,7 +491,7 @@ async function genVideo(s: Shot) {
       size: pre.size || '',
       refIids,
       firstFrameIid: ffIid || undefined,
-      owner: { type: 'shot', shot: s.id },
+      owner: { type: 'shot', shot: s.id, project: app.activeId },
     })
     toast(`${s.id} 视频已提交` + (ffIid ? '（首帧承接上一镜尾帧）' : '') + '，卡片顶部看进度；完成后自动设为成片（刷新页面也会继续）', 'ok')
   } catch (e: any) {
@@ -681,7 +688,7 @@ async function cp(text?: string) {
           <div v-if="!isShotRunning(s)" class="shot-media">
             <template v-if="mediaOf(s).picked">
               <video class="shot-video" :src="mediaUrl(mediaOf(s).picked)" :poster="posterUrl(mediaOf(s).picked)"
-                     controls muted playsinline preload="metadata"></video>
+                     controls playsinline preload="metadata"></video>
               <div class="cand-row">
                 <span class="small muted">成片候选：</span>
                 <div v-for="vid in mediaOf(s).videos || []" :key="vid" class="cand" :class="{ on: vid === mediaOf(s).picked }"

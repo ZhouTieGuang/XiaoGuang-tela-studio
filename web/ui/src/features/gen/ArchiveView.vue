@@ -62,7 +62,7 @@ function canJumpShot(x: any): boolean {
 }
 
 function summaryOf(x: any): string {
-  const p = String(metaOf(x).prompt || '').trim()
+  const p = String(metaOf(x).prompt_zh || metaOf(x).prompt || '').trim()
   if (!p) return String(x?.id || '')
   const m = p.match(/(?:^|\n)summary:\s*\n?\s*([^\n]+)/i)
   if (m && m[1] && m[1].trim()) return m[1].replace(/^\[reference generation\]\s*/i, '').trim()
@@ -89,7 +89,7 @@ const list = computed(() => {
     if (source.value === 'free' && shot) return false
     if (!kw) return true
     const m = metaOf(x)
-    const hay = [x.id, shot, m.prompt || '', m.size || '', m.model || ''].join(' ').toLowerCase()
+    const hay = [x.id, shot, m.prompt_zh || '', m.prompt || '', m.size || '', m.model || ''].join(' ').toLowerCase()
     return hay.includes(kw)
   })
   if (sort.value === 'elapsed') return [...arr].sort((a, b) => (arcElapsed(b) || 0) - (arcElapsed(a) || 0))
@@ -112,7 +112,7 @@ function toJob(x: any) {
   return {
     id: x.id,
     createdAt: m.created_at || up.created_at || x.mtime || 0,
-    prompt: m.prompt || '',
+    prompt: m.prompt_zh || m.prompt || '',
     model: m.model || up.model || '',
     size: m.size || up.size || '',
     frames: m.frames || up.frames || undefined,

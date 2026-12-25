@@ -66,8 +66,10 @@ def render_shot_blocks(shots):
                 from_sid = r.get("from_shot") or ""
                 code = r.get("asset") or ("TAIL_" + from_sid)
                 ref_parts.append("`<Picture %d>` %s 上一镜结束帧（承接 %s）" % (r["slot"], code, from_sid))
+            elif r.get("type") == "custom" or (not r.get("asset") and r.get("iid")):
+                ref_parts.append("`<Picture %d>` 自定义参考图 %s" % (r["slot"], r.get("name") or r.get("iid") or ""))
             else:
-                ref_parts.append("`<Picture %d>` %s %s%s" % (r["slot"], r["asset"], r.get("name") or "",
+                ref_parts.append("`<Picture %d>` %s %s%s" % (r["slot"], r.get("asset"), r.get("name") or "",
                                                              "（复用）" if r.get("reuse") else ""))
         refs = "；".join(ref_parts)
         lines.append("| refs 顺序 | %s |" % (refs or "—"))
@@ -101,7 +103,7 @@ def render_assets_md(proj, style_info=None):
             if not isinstance(s, dict):
                 continue
             for r in s.get("refs") or []:
-                if isinstance(r, dict) and r.get("type") != "prev_tail":
+                if isinstance(r, dict) and r.get("type") != "prev_tail" and r.get("asset"):
                     usage.setdefault(r.get("asset"), []).append("%s P%s" % (s.get("id"), r.get("slot")))
     lines.append(ASSET_GENERIC_RULES)
     lines.append("")

@@ -188,6 +188,17 @@ def project_references_media(doc: dict, media_id: str) -> bool:
             vids = item.get("videos")
             if isinstance(vids, list) and mid in [str(x) for x in vids]:
                 return True
+    scenes = doc.get("scenes")
+    if isinstance(scenes, list):
+        for sc in scenes:
+            if not isinstance(sc, dict):
+                continue
+            for shot in sc.get("shots") or []:
+                if not isinstance(shot, dict):
+                    continue
+                for ref in shot.get("refs") or []:
+                    if isinstance(ref, dict) and str(ref.get("iid") or "") == mid:
+                        return True
     return False
 
 

@@ -120,3 +120,19 @@ def test_content_is_not_validated():
     p["scenes"][0]["shots"][0]["prompt"] = ""
     p["scenes"][0]["shots"][0]["dialogue"][0]["text"] = "超长" * 200
     assert validate_project(p)["ok"] is True
+
+
+def test_custom_shot_refs_are_valid_structural_refs():
+    p = _project()
+    p["scenes"][0]["shots"][0]["refs"].append(
+        {"slot": 3, "type": "custom", "iid": "ref_abc123", "name": "香案酒碗"})
+    res = validate_project(p)
+    assert res["ok"] is True, res
+
+    p["scenes"][0]["shots"][0]["refs"][2] = {"slot": 3, "type": "custom", "name": "缺图"}
+    res = validate_project(p)
+    assert any("缺少 iid" in e for e in res["errors"])
+
+    p["scenes"][0]["shots"][0]["refs"] = [{"slot": 1, "type": "custom", "iid": "ref_abc123", "name": "错位"}]
+    res = validate_project(p)
+    assert any("第 1 槽必须是场景资产" in e for e in res["errors"])

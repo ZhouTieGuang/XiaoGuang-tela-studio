@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
+import { useStoryStore, type Scene, type Shot } from '@/stores/story'
 import { useWorkbenchStore, DUR_SECONDS, DURS, SIZES, IMG_SIZES, FPS, REF_LIMITS } from '@/stores/workbench'
 import { fmtBytes, fmtDur } from '@/util'
 import { toast } from '@/toast'
@@ -9,8 +10,10 @@ import Icon from '@/components/Icon.vue'
 import Modal from '@/components/Modal.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import { translatePreview } from '@/api'
 
 const app = useAppStore()
+const story = useStoryStore()
 const wb = useWorkbenchStore()
 const route = useRoute()
 const router = useRouter()
@@ -21,6 +24,9 @@ const SAMPLER_OPTIONS = ['euler', 'lcm', 'piflow', 'res_multistep', 'res_2s', 'e
 
 /* ---------- 预填（从资产页 / 分镜页跳过来） ---------- */
 onMounted(async () => {
+  if (!story.project || story.project.id !== app.activeId) {
+    try { await story.load() } catch {}
+  }
   const q = route.query
   const pf = String(q.prefill || '')
   if (pf === 'asset' || pf === 'shot') {
@@ -43,6 +49,54 @@ onUnmounted(() => clearInterval(clockTimer))
 /* ---------- 提示词 ---------- */
 const promptLen = computed(() => (wb.form.prompt || '').trim().length)
 function onPromptInput() { wb.scheduleDraftSave() }
+
+/* 英文发送稿只读预览：项目里始终中文编辑，提交模型前由后端强制翻译并校验结构 */
+const enPreview = reactive({
+  open: false, loading: false, error: '', text: '', kind: '' as 'video' | 'image' | '',
+  cached: 0, translated: 0, sourcePrompt: '',
+})
+async function openEnPreview() {
+  const prompt = (wb.form.prompt || '').trim()
+  if (!prompt) { toast('提示词为空', 'err'); return }
+  const kind: 'video' | 'image' = wb.mode === 'image' ? 'image' : 'video'
+  let owner: any = { type: 'gen' }
+  if (kind === 'image' && assetCtx.value) {
+    owner = { type: 'asset', code: assetCtx.value.code, project: assetCtx.value.project || app.activeId || '' }
+  } else if (kind === 'video' && shotCtx.value) {
+    owner = { type: 'shot', shot: shotCtx.value.shot, project: shotCtx.value.project || app.activeId || '' }
+  } else if (app.activeId) {
+    owner = { type: 'gen', project: app.activeId }
+  }
+  enPreview.open = true
+  enPreview.loading = true
+  enPreview.error = ''
+  enPreview.text = ''
+  enPreview.kind = kind
+  enPreview.sourcePrompt = prompt
+  try {
+    const r: any = await translatePreview({
+      kind, prompt, owner,
+      has_first_frame: kind === 'video' && !!wb.firstFrameIid,
+    })
+    if (enPreview.sourcePrompt !== prompt || enPreview.kind !== kind) return // 请求返回时提示词已改，丢弃旧结果
+    enPreview.text = String(r?.prompt_en || '')
+    enPreview.cached = Number(r?.cached || 0)
+    enPreview.translated = Number(r?.translated || 0)
+  } catch (e: any) {
+    if (enPreview.sourcePrompt === prompt) enPreview.error = e?.message || '翻译失败'
+  } finally {
+    if (enPreview.sourcePrompt === prompt) enPreview.loading = false
+  }
+}
+const promptChangedSincePreview = computed(() =>
+  !!enPreview.text && enPreview.kind === (wb.mode === 'image' ? 'image' : 'video')
+  && enPreview.sourcePrompt !== (wb.form.prompt || '').trim())
+async function copyEnPreview() {
+  try {
+    await navigator.clipboard.writeText(enPreview.text || '')
+    toast('已复制英文发送稿', 'ok')
+  } catch { toast('复制失败，请手动选中复制', 'err') }
+}
 
 /* ---------- 提示词框高度：宽屏下与左列（参考素材 + 生成参数）对齐 ---------- */
 const sideEl = ref<HTMLElement | null>(null)
@@ -216,7 +270,7 @@ async function syncShotNow() {
     const r = await wb.syncShotToStoryboard()
     await wb.saveDraftNow()
     if (r.refsSynced) toast(`已写回 ${shotCtx.value.shot}：提示词与参考图已更新到分镜`, 'ok')
-    else toast(`已写回 ${shotCtx.value.shot} 提示词；有资产库外的参考图未写入分镜参考槽`, 'err')
+    else toast(`已写回 ${shotCtx.value.shot} 提示词；有参考图未写入分镜参考槽`, 'err')
   } catch (e: any) {
     toast('写回分镜失败：' + e.message, 'err')
   } finally {
@@ -246,16 +300,167 @@ const assetCtx = computed(() => {
   const c = wb.prefillCtx
   return c && c.type === 'asset' ? c : null
 })
-const tailChecked = computed(() => !!wb.firstFrameIid)
+
+/* ---------- 片场镜头上下文切换栏（场次 / 镜头 / 上一镜 / 下一镜） ---------- */
+const scenes = computed<Scene[]>(() => story.project?.scenes || [])
+const pickSceneId = ref('')
+const pickShotId = ref('')
+const switchingShot = ref(false)
+const switchConfirm = reactive({ open: false, to: '' })
+const ctxShotInfo = computed(() => {
+  const sid = shotCtx.value?.shot ? String(shotCtx.value.shot).toUpperCase() : ''
+  if (!sid) return null
+  for (const sc of scenes.value) {
+    const shots = sc.shots || []
+    const index = shots.findIndex(s => String(s.id || '').toUpperCase() === sid)
+    if (index >= 0) return { scene: sc, shot: shots[index], index, shots }
+  }
+  return null
+})
+const pickShots = computed<Shot[]>(() => scenes.value.find(s => s.id === pickSceneId.value)?.shots || [])
+const pickShotPlaceholder = computed(() => {
+  if (!pickSceneId.value) return scenes.value.length ? '先选场次' : '暂无镜头'
+  if (!pickShots.value.length) return '本场暂无镜头'
+  return '选择镜头'
+})
+function shotDone(s: Shot): boolean {
+  const media: any = (story.project?.shot_media || {})[s.id] || {}
+  return !!(media.picked || (Array.isArray(media.videos) && media.videos.length))
+}
+function sceneOptionLabel(sc: Scene): string {
+  const n = (sc.shots || []).length
+  return `${sc.id}${sc.title ? ' · ' + sc.title : ''}（${n} 镜）`
+}
+function shotOptionLabel(s: Shot): string {
+  return `${s.id}${s.title ? ' · ' + s.title : ''} · ${shotDone(s) ? '已成片' : '未成片'}`
+}
+function syncPickerToContext() {
+  const info = ctxShotInfo.value
+  if (info) {
+    pickSceneId.value = info.scene.id
+    pickShotId.value = String(info.shot.id || '').toUpperCase()
+  } else {
+    pickSceneId.value = ''
+    pickShotId.value = ''
+  }
+}
+watch(
+  () => [shotCtx.value?.project || '', shotCtx.value?.shot || '', story.project?.id || ''],
+  () => syncPickerToContext(),
+  { immediate: true },
+)
+const prevShotId = computed(() => {
+  const info = ctxShotInfo.value
+  if (!info || info.index <= 0) return ''
+  return String(info.shots[info.index - 1]?.id || '').toUpperCase()
+})
+const nextShotId = computed(() => {
+  const info = ctxShotInfo.value
+  if (!info || info.index >= info.shots.length - 1) return ''
+  return String(info.shots[info.index + 1]?.id || '').toUpperCase()
+})
+const switchTargetLabel = computed(() => {
+  const sid = String(switchConfirm.to || '').toUpperCase()
+  if (!sid) return sid
+  for (const sc of scenes.value) {
+    for (const sh of sc.shots || []) {
+      if (String(sh.id || '').toUpperCase() === sid) return `${sc.id} / ${sh.id}${sh.title ? ' · ' + sh.title : ''}`
+    }
+  }
+  return sid
+})
+function canSwitchShot(): boolean {
+  return !(wb.busy || wb.imgBusy || wb.switching || wb.tailBusy || syncingShot.value || switchingShot.value)
+}
+function onPickSceneChange() {
+  if (pickSceneId.value === ctxShotInfo.value?.scene.id) {
+    pickShotId.value = shotCtx.value?.shot ? String(shotCtx.value.shot).toUpperCase() : ''
+  } else {
+    pickShotId.value = ''
+  }
+}
+function onPickShotChange() {
+  const target = String(pickShotId.value || '').toUpperCase()
+  if (!target) return
+  if (target === String(shotCtx.value?.shot || '').toUpperCase()) {
+    syncPickerToContext()
+    return
+  }
+  void requestSwitchShot(target)
+}
+function cancelSwitch() {
+  switchConfirm.open = false
+  switchConfirm.to = ''
+  syncPickerToContext()
+}
+async function requestSwitchShot(target: string) {
+  const sid = String(target || '').toUpperCase()
+  if (!sid) return
+  if (sid === String(shotCtx.value?.shot || '').toUpperCase()) {
+    syncPickerToContext()
+    return
+  }
+  if (!canSwitchShot()) {
+    toast('当前正在提交或同步，稍后再切换镜头', 'err')
+    syncPickerToContext()
+    return
+  }
+  if (wb.shotDirty && shotCtx.value) {
+    switchConfirm.open = true
+    switchConfirm.to = sid
+    return
+  }
+  await doSwitchShot(sid, 'discard')
+}
+async function confirmSwitch(mode: 'write' | 'discard') {
+  const target = switchConfirm.to
+  if (!target) return
+  switchConfirm.open = false
+  switchConfirm.to = ''
+  await doSwitchShot(target, mode)
+}
+async function doSwitchShot(target: string, mode: 'write' | 'discard') {
+  if (switchingShot.value || !canSwitchShot()) return
+  switchingShot.value = true
+  try {
+    if (mode === 'write' && shotCtx.value) {
+      const cur = shotCtx.value.shot
+      syncingShot.value = true
+      try {
+        const r = await wb.syncShotToStoryboard()
+        if (!r.refsSynced) throw new Error('有参考图未写入分镜参考槽')
+        await wb.saveDraftNow()
+        toast(`已写回 ${cur}：提示词与参考图已更新到分镜`, 'ok')
+      } catch (e: any) {
+        toast('写回分镜失败：' + (e?.message || e), 'err')
+        syncPickerToContext()
+        return
+      } finally {
+        syncingShot.value = false
+      }
+    }
+    await wb.applyPrefill('shot', '', target)
+  } catch (e: any) {
+    toast('切换镜头失败：' + (e?.message || e), 'err')
+  } finally {
+    switchingShot.value = false
+    syncPickerToContext()
+  }
+}
+const tailChecked = computed(() => !!wb.tailSelected)
 const tailDisabled = computed(() => {
   if (!shotCtx.value || wb.mode !== 'video') return true
   if (wb.tailBusy || wb.busy || wb.imgBusy) return true
   if (tailChecked.value) return false
-  return !wb.tailSourceShot || !wb.tailSourceReady
+  return !wb.tailSourceShot
 })
 const tailHint = computed(() => {
   if (wb.tailBusy) return '正在同步提示词和参考槽…'
-  if (tailChecked.value) return `${wb.tailSourceShot || '上一镜'} 尾帧作为第 0 帧硬首帧`
+  if (tailChecked.value) {
+    return wb.tailSourceReady
+      ? `${wb.tailSourceShot || '上一镜'} 尾帧作为第 0 帧硬首帧`
+      : `已勾选，但 ${wb.tailSourceShot || '上一镜'} 还没有可用成片尾帧`
+  }
   if (!wb.tailSourceShot) return '本场第一镜，没有上一镜可承接'
   if (!wb.tailSourceReady) return `上一镜 ${wb.tailSourceShot} 还没有成片尾帧`
   return `未沿用；勾选后使用 ${wb.tailSourceShot} 尾帧`
@@ -265,7 +470,7 @@ async function onTailToggle(e: Event) {
   const want = input.checked
   await wb.togglePrevTail(want)
   await nextTick()
-  input.checked = !!wb.firstFrameIid
+  input.checked = !!wb.tailSelected
   nextTick(schedulePromptHeight)
 }
 const liveEta = computed(() => {
@@ -324,14 +529,35 @@ function onJobCoverLoad(j: any, e: Event) {
         </button>
       </template>
     </PageHeader>
-    <div v-if="wb.prefillCtx" class="banner">
+    <div class="shot-switch-bar" aria-label="镜头上下文切换">
+      <div class="sw-field">
+        <span class="sw-label">场次</span>
+        <select :value="pickSceneId" :disabled="!scenes.length || switchingShot" aria-label="选择场次" @change="pickSceneId = ($event.target as HTMLSelectElement).value; onPickSceneChange()">
+          <option value="" disabled>{{ scenes.length ? '选择场次' : '暂无场次' }}</option>
+          <option v-for="sc in scenes" :key="sc.id" :value="sc.id">{{ sceneOptionLabel(sc) }}</option>
+        </select>
+      </div>
+      <div class="sw-field">
+        <span class="sw-label">镜头</span>
+        <select :value="pickShotId" :disabled="!pickSceneId || !pickShots.length || switchingShot" aria-label="选择镜头" @change="pickShotId = ($event.target as HTMLSelectElement).value; onPickShotChange()">
+          <option value="" disabled>{{ pickShotPlaceholder }}</option>
+          <option v-for="sh in pickShots" :key="sh.id" :value="sh.id">{{ shotOptionLabel(sh) }}</option>
+        </select>
+      </div>
+      <div class="sw-arrows">
+        <button class="btn xs" :disabled="!prevShotId || !canSwitchShot()" :title="prevShotId ? `上一镜 ${prevShotId}` : '已是本场第一镜'" @click="requestSwitchShot(prevShotId)">‹ 上一镜</button>
+        <button class="btn xs" :disabled="!nextShotId || !canSwitchShot()" :title="nextShotId ? `下一镜 ${nextShotId}` : '已是本场最后一镜'" @click="requestSwitchShot(nextShotId)">下一镜 ›</button>
+      </div>
+      <span v-if="wb.shotDirty" class="sw-chip dirty" title="当前镜头有改动尚未写回分镜，切换前会提示">未写回修改</span>
+      <span v-if="shotCtx && wb.firstFrameIid" class="sw-chip">首帧承接</span>
+      <span v-if="shotCtx && pickShotId !== shotCtx.shot" class="sw-chip" title="当前已加载的镜头，选择镜头后才会切换">当前 {{ shotCtx.shot }}</span>
+      <span v-if="switchingShot" class="small muted">切换中…</span>
+      <span class="grow"></span>
+      <button v-if="shotCtx" class="btn xs ghost" :disabled="switchingShot" @click="wb.clearPrefill()">取消绑定</button>
+    </div>
+    <div v-if="assetCtx" class="banner">
       <Icon name="link" :size="15" />
-      <template v-if="wb.prefillCtx.type === 'asset'">
-        正在为资产 <b>{{ wb.prefillCtx.code }} {{ wb.prefillCtx.name }}</b> 出图 —— 生成后点图片上的「↩ 绑为 {{ wb.prefillCtx.code }} 主参考图」即可回绑资产库
-      </template>
-      <template v-else>
-        正在为镜头 <b>{{ wb.prefillCtx.shot }}</b> 生视频 —— 修改提示词 / 参考图后点「生成」会先写回分镜再提交<span v-if="wb.firstFrameIid">（已启用首帧承接：上一镜尾帧作为硬首帧）</span>；完成后自动设为 {{ wb.prefillCtx.shot }} 成片（也可以先点「写回 {{ wb.prefillCtx.shot }}」保存）
-      </template>
+      正在为资产 <b>{{ assetCtx.code }} {{ assetCtx.name }}</b> 出图 —— 生成后点图片上的「↩ 绑为 {{ assetCtx.code }} 主参考图」即可回绑资产库
       <span class="grow"></span>
       <button class="btn xs ghost" @click="wb.clearPrefill()">取消绑定</button>
     </div>
@@ -368,15 +594,21 @@ function onJobCoverLoad(j: any, e: Event) {
                       :placeholder="wb.mode === 'image'
                         ? (isComfy
                           ? '静帧提示词：描述人物 / 场景 / 光影 / 构图。当前引擎 ComfyUI · z-image 为纯文生图（不支持参考图，<Picture N> 不会被送进模型）'
-                          : '静帧提示词：描述人物 / 场景 / 光影 / 构图；用 <Picture 1> 引用参考图（Ideogram 模型用自然语言英文描述，写 the … from the first image）')
+                          : '静帧提示词：中文描述人物 / 场景 / 光影 / 构图；用 <Picture 1> 引用参考图（提交前自动译为英文，Ideogram 按自然英文句子生成）')
                         : '官方六段式提示词：镜头与景别 / 动作时间线 / 参考素材说明（<Picture N>）/ 台词 (S1) <d>[Chinese] …</d> / 物理反馈 / 结束状态'"></textarea>
             <div class="prompt-foot">
               <span class="muted">{{ shotCtx
-                ? `已绑定 ${shotCtx.shot}：点「生成」会先写回分镜再提交；提示词和参考图自动存服务端`
-                : '提示词与参考素材自动存服务端，重启不丢；自由草稿不会修改分镜' }}</span>
-              <button v-if="shotCtx" class="btn xs" :disabled="syncingShot || wb.busy || wb.imgBusy" @click="syncShotNow">
-                {{ syncingShot ? '写回中…' : '写回 ' + shotCtx.shot }}
-              </button>
+                ? `已绑定 ${shotCtx.shot}：点「生成」会先写回分镜，提交前自动译为英文发送稿；提示词和参考图自动存服务端`
+                : '中文编辑，提交前自动译为英文发送稿；提示词与参考素材自动存服务端，重启不丢；自由草稿不会修改分镜' }}</span>
+              <span class="row" style="gap:6px;flex-wrap:nowrap">
+                <span v-if="promptChangedSincePreview" class="hint" style="margin:0;color:var(--warn,#e0a000)" title="中文稿已修改，提交模型前会按新内容重新翻译">已修改 · 待重译</span>
+                <button class="btn xs" :disabled="!promptLen" title="按实际发送格式翻译为英文（不改项目中文稿）" @click="openEnPreview">
+                  <Icon name="eye" :size="13" />英文发送稿
+                </button>
+                <button v-if="shotCtx" class="btn xs" :disabled="syncingShot || wb.busy || wb.imgBusy" @click="syncShotNow">
+                  {{ syncingShot ? '写回中…' : '写回 ' + shotCtx.shot }}
+                </button>
+              </span>
             </div>
           </div>
 
@@ -438,6 +670,18 @@ function onJobCoverLoad(j: any, e: Event) {
               </div>
               <div class="ref-foot">
                 <div class="ref-meta">上一镜尾帧 · 首帧承接（不占参考槽）</div>
+              </div>
+            </div>
+            <div v-else-if="wb.tailSelected && wb.mode === 'video'" class="ref-card first-frame-card missing" title="已勾选沿用上一帧，但上一镜还没有可用成片尾帧">
+              <div class="ref-thumb">
+                <span class="kind">⚠</span>
+                <span class="ref-tag">硬首帧</span>
+                <div class="ref-tools">
+                  <button title="取消沿用上一帧" :disabled="wb.tailBusy" @click.stop="wb.togglePrevTail(false)">×</button>
+                </div>
+              </div>
+              <div class="ref-foot">
+                <div class="ref-meta">缺 {{ wb.tailSourceShot || '上一镜' }} 成片尾帧</div>
               </div>
             </div>
             <button class="add-tile" @click="pickFiles" @dragover.prevent @drop.prevent="onDrop">
@@ -680,9 +924,9 @@ function onJobCoverLoad(j: any, e: Event) {
             </div>
             <div v-if="!wb.images.length" class="empty">还没有图片。写好提示词，点「生成图片」。生成后点图片可预览 / 加参考 / 绑资产。</div>
             <div v-else class="img-grid">
-              <div v-for="it in wb.images" :key="it.id" class="img-item" :title="it.prompt || ''" @click="wb.previewImage = it">
+              <div v-for="it in wb.images" :key="it.id" class="img-item" :title="(it as any).prompt_zh || it.prompt || ''" @click="wb.previewImage = it">
                 <div class="pic"><img :src="wb.imageUrl(it)" loading="lazy" alt="" /></div>
-                <div class="cap">{{ (it.prompt || it.id || '').slice(0, 28) }}</div>
+                <div class="cap">{{ ((it as any).prompt_zh || it.prompt || it.id || '').slice(0, 28) }}</div>
                 <div class="tools">
                   <button v-if="assetCtx" class="bind" :disabled="assetCtx.bound.includes(it.id)" @click.stop="wb.bindImageToAsset(it)">
                     {{ assetCtx.bound.includes(it.id) ? '已绑' : '↩ 绑 ' + assetCtx.code }}
@@ -696,6 +940,41 @@ function onJobCoverLoad(j: any, e: Event) {
         </template>
       </div>
     </div>
+
+    <!-- 英文发送稿预览 -->
+    <Modal v-if="enPreview.open" :title="enPreview.kind === 'image' ? '图片英文发送稿（Ideogram 4.6）' : '视频英文发送稿（MiniMax-H3）'" wide @close="enPreview.open = false">
+      <div class="hint" style="margin:0 0 8px">
+        项目里保留中文稿；下面这份英文稿才是实际提交给模型的内容<template v-if="enPreview.kind === 'video'">（硬首帧不占 &lt;Picture K&gt; 槽位，台词 &lt;d&gt; 保持原语言）</template><template v-else>（自然英文句子，画幅由尺寸参数控制）</template>。
+      </div>
+      <div v-if="enPreview.loading" class="empty">正在翻译英文发送稿…（未改动的段落会直接命中缓存）</div>
+      <div v-else-if="enPreview.error" class="empty" style="color:var(--err)">{{ enPreview.error }}</div>
+      <template v-else>
+        <div class="row" style="margin-bottom:8px;gap:8px">
+          <span class="hint" style="margin:0">缓存命中 {{ enPreview.cached }} 段 · 新翻译 {{ enPreview.translated }} 段</span>
+          <span class="grow"></span>
+          <button class="btn xs" @click="copyEnPreview"><Icon name="copy" :size="13" />复制英文</button>
+        </div>
+        <pre class="en-preview-text">{{ enPreview.text }}</pre>
+      </template>
+      <template #foot>
+        <button class="btn" @click="enPreview.open = false">关闭</button>
+      </template>
+    </Modal>
+
+    <!-- 切换镜头前：未写回修改确认 -->
+    <Modal v-if="switchConfirm.open" :title="`切换镜头 · ${switchConfirm.to}`" sm @close="cancelSwitch">
+      <div class="hint" style="margin:0 0 8px">
+        当前镜头 <b>{{ shotCtx?.shot || '' }}</b> 有还没写回分镜的修改，准备切换到 <b>{{ switchTargetLabel }}</b>。
+      </div>
+      <div class="hint" style="margin:0">
+        选择「写回并切换」会先把当前提示词和参考图保存到 {{ shotCtx?.shot || '当前镜头' }}，再加载目标镜头；如果写回失败，会停留在当前镜头不切换。
+      </div>
+      <template #foot>
+        <button class="btn" :disabled="switchingShot" @click="cancelSwitch">取消</button>
+        <button class="btn" :disabled="switchingShot" @click="confirmSwitch('discard')">不写回切换</button>
+        <button class="btn primary" :disabled="switchingShot" @click="confirmSwitch('write')">写回并切换</button>
+      </template>
+    </Modal>
 
     <!-- 自定义分辨率 -->
     <Modal v-if="customModal.open" :title="(customModal.mode === 'video' ? '视频' : '图片') + '自定义分辨率'" sm @close="customModal.open = false">
@@ -724,3 +1003,21 @@ function onJobCoverLoad(j: any, e: Event) {
     </Modal>
   </div>
 </template>
+
+<style scoped>
+.en-preview-text {
+  margin: 0;
+  max-height: min(62vh, 640px);
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg2, rgba(127, 127, 127, 0.06));
+  user-select: text;
+}
+</style>

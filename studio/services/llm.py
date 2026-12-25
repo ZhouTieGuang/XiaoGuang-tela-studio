@@ -36,7 +36,7 @@ def llm_cfg(cfg: dict) -> dict:
         out["temperature"] = min(1.0, out["temperature"])
     cfg["llm"] = out
     return out
-def llm_stream_events(llm: dict, messages, temperature=None, max_tokens=2048, effort=None, json_mode=False):
+def llm_stream_events(llm: dict, messages, temperature=None, max_tokens=2048, effort=None, json_mode=False, timeout=300):
     """逐段产出 {"delta": 文本} 或 {"error": 信息}，供 SSE 转发。"""
     temp = llm["temperature"] if temperature is None else temperature
     if llm["provider"] == "sensenova":
@@ -55,7 +55,7 @@ def llm_stream_events(llm: dict, messages, temperature=None, max_tokens=2048, ef
                  "Authorization": "Bearer " + llm["api_key"]},
         method="POST")
     try:
-        resp = _urlreq.urlopen(req, timeout=300)
+        resp = _urlreq.urlopen(req, timeout=timeout)
     except _urlerr.HTTPError as e:
         body = ""
         try:

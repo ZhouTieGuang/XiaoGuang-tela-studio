@@ -27,13 +27,14 @@ def draft_load() -> dict:
             data.setdefault("prompt", "")
             data.setdefault("refs", [])
             data.setdefault("first_frame_iid", "")
+            data.setdefault("tail_selected", False)
             for r in data.get("refs") or []:
                 if isinstance(r, dict):
                     r["hasFile"] = draft_ref_has_file(r)
             return data
     except (OSError, ValueError):
         pass
-    return {"prompt": "", "refs": [], "first_frame_iid": "", "updated_at": None}
+    return {"prompt": "", "refs": [], "first_frame_iid": "", "tail_selected": False, "updated_at": None}
 
 
 def draft_save(data: dict) -> dict:
@@ -75,11 +76,16 @@ def draft_save(data: dict) -> dict:
                 "win": str(r.get("win") or "")[:64],
                 "promptOnly": bool(r.get("promptOnly")),
                 "autoDesc": str(r.get("autoDesc") or "")[:400],
+                "asset": str(r.get("asset") or "").strip().upper()[:32],
+                "iid": str(r.get("iid") or "").strip()[:80],
+                "custom": bool(r.get("custom")),
             })
         cur["refs"] = refs
     if "first_frame_iid" in data:
         ff = str(data.get("first_frame_iid") or "").strip()
         cur["first_frame_iid"] = ff if (ff and valid_job_id(ff)) else ""
+    if "tail_selected" in data:
+        cur["tail_selected"] = bool(data.get("tail_selected"))
     cur["updated_at"] = int(time.time())
     tmp = RT.draft_json_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:

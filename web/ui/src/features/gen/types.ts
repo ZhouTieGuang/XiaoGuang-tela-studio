@@ -41,6 +41,10 @@ export interface RefItem {
   role: string
   /** 从分镜预填时对应的资产编号（如 C02 / P05 / SC03），用于写回分镜参考槽 */
   asset?: string
+  /** 自定义参考图已存入图片库后的图片 id（无资产编号时用于写回分镜参考槽） */
+  iid?: string
+  /** 用户自行上传/选择的自定义参考图（不是资产库主图），写回时以 iid 存入分镜 refs */
+  custom?: boolean
   sizeMode: 'match' | 'mp' | 'max'
   sizeMp: number
   win: string

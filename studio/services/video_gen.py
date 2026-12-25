@@ -24,6 +24,7 @@ from ..runtime.scheduler import SCHEDULER, JobCancelled, JobError
 from .archive import archive_fetch, archive_save_meta, auto_bind_archived_shot
 from .image_gen import tela_http_json
 from .tela_process import served_mode_error
+from .translation import TranslationError, translate_video_prompt
 
 MAX_REFS = 9
 VIDEO_TELA_LOCK = threading.Lock()
@@ -50,6 +51,34 @@ def _clean_owner(owner) -> dict:
         if shot and pid:
             return {"type": "shot", "shot": shot, "project": pid}
     return {"type": "gen"}
+
+
+def _owner_project_context(owner: dict) -> tuple[dict | None, int]:
+    """读 owner 镜头所属项目与 prev_tail 槽位（只用于翻译上下文/硬首帧清理）。"""
+    if not isinstance(owner, dict) or owner.get("type") != "shot":
+        return None, 0
+    pid = str(owner.get("project") or "").strip()
+    sid = str(owner.get("shot") or "").strip().upper()
+    if not pid or not sid:
+        return None, 0
+    try:
+        from .story import load_story_project, normalize_story_project
+        proj = normalize_story_project(load_story_project(pid))
+    except Exception:
+        return None, 0
+    tail_slot = 0
+    for sc in (proj.get("scenes") or []):
+        for sh in ((sc or {}).get("shots") or []):
+            if not isinstance(sh, dict) or str(sh.get("id") or "").upper() != sid:
+                continue
+            for r in (sh.get("refs") or []):
+                if isinstance(r, dict) and r.get("type") == "prev_tail":
+                    try:
+                        tail_slot = int(r.get("slot") or 0)
+                    except (TypeError, ValueError):
+                        tail_slot = 0
+                    break
+    return proj, tail_slot
 
 
 def _error_message(job: dict, status: str) -> str:
@@ -88,7 +117,8 @@ def video_job_public(job: dict) -> dict:
     return {
         "id": str(job.get("id") or ""),
         "createdAt": created,
-        "prompt": str(payload.get("prompt") or ""),
+        "prompt": str(payload.get("prompt_zh") or payload.get("prompt") or ""),
+        "prompt_en": (str(payload.get("prompt") or "") if payload.get("prompt_zh") else ""),
         "model": str(result.get("model") or payload.get("model") or ""),
         "size": str(result.get("size") or payload.get("size") or ""),
         "frames": int(result.get("frames") or payload.get("frames") or 0),
@@ -222,12 +252,26 @@ def submit_video_job(cfg: dict, tela_url: str, body: dict) -> tuple:
     model = str(body.get("model") or "").strip()
     options = [str(x) for x in (body.get("options") or []) if isinstance(x, str)][:16]
     owner = _clean_owner(body.get("owner"))
+    # 中文源稿保留在项目/任务里；发给 Tela 的必须是英文发送稿
+    project_ctx, tail_slot = _owner_project_context(owner)
+    prompt_zh = prompt
+    try:
+        tr = translate_video_prompt(cfg, prompt_zh, has_first_frame=bool(first_frame),
+                                    tail_slot=tail_slot, project=project_ctx)
+        prompt = str(tr["prompt_en"])
+    except TranslationError as exc:
+        return 502, {"ok": False, "error": "英文翻译失败：%s" % exc, "code": "translation_failed"}
+    except Exception as exc:  # noqa: BLE001
+        return 502, {"ok": False, "error": "英文翻译失败：%s" % exc, "code": "translation_failed"}
     ref_key = "ref_" + os.urandom(8).hex()
     with VIDEO_TELA_LOCK:
         VIDEO_REFS[ref_key] = {"refs": refs, "first_frame": first_frame}
     payload = {
         "owner": owner,
         "prompt": prompt,
+        "prompt_zh": prompt_zh,
+        "translation": {"cached": tr.get("cached"), "translated": tr.get("translated"),
+                        "mock": bool(tr.get("mock")), "tail_slot": tr.get("tail_slot")},
         "frames": frames,
         "size": size,
         "seed": seed,
@@ -459,6 +503,8 @@ def run_video_job(job: dict, ctx) -> dict:
                 elapsed = round(time.time() - t0, 2)
             meta = {
                 "prompt": str(payload.get("prompt") or ""),
+                "prompt_zh": str(payload.get("prompt_zh") or ""),
+                "translation": payload.get("translation") or {},
                 "frames": int(payload.get("frames") or 73),
                 "model": dj.get("model") or payload.get("model") or "",
                 "size": dj.get("size") or payload.get("size") or "",

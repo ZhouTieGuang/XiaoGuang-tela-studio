@@ -4,7 +4,7 @@ import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
 import {
   api, assetPrefill, shotPrefill, assetBind, shotBind,
-  getStory, saveStory,
+  getStory, saveStory, importImage,
   getBatch as fetchBatch, startBatch as apiStartBatch, cancelBatch as apiCancelBatch,
   submitVideoJob,
 } from '@/api'
@@ -37,7 +37,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
 
   /* ---------- 各 feature 模块 ---------- */
   const draft = useDraft()
-  const { form, mode, imgParams, customSizes, out, firstFrameIid, refs } = draft
+  const { form, mode, imgParams, customSizes, out, firstFrameIid, tailSelected, refs } = draft
 
   const modelsMod = useModels({ mode, form, busy, imgBusy })
   const { servedCheckpoint, servedMode, switchTarget, setMode, refreshModels } = modelsMod
@@ -77,16 +77,93 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   watch(prefillCtx, v => persistPrefillCtx(v))
   watch(() => app.activeId, pid => {
     const c = prefillCtx.value
-    if (c && c.project && pid && c.project !== pid) prefillCtx.value = null
+    if (c && c.project && pid && c.project !== pid) { prefillCtx.value = null; shotBaseline.value = null }
   })
 
   function refAssetCode(r: RefItem): string {
     if (r.asset) return String(r.asset).trim().toUpperCase()
+    if (r.iid || r.custom) return ''
     for (const txt of [r.role, r.name]) {
       const m = /^([A-Za-z]{1,4}\d{2,}|TAIL[_-]?SH\d+)\b/.exec(String(txt || '').trim())
       if (m) return m[1].toUpperCase().replace(/-/g, '_')
     }
     return ''
+  }
+
+  function customRefName(r: RefItem): string {
+    const raw = String(r.role || '').trim() || String(r.name || '').replace(/\.[^.]+$/, '').trim() || '参考图'
+    return raw.slice(0, 40)
+  }
+
+  /* ---------- 当前镜头的“未写回修改”基线：用于切换镜头前提示写回 ---------- */
+  const shotBaseline = ref<{ key: string; fp: string } | null>(null)
+  const SHOT_BASE_PREFIX = 'shotBaseline.'
+  function shotBaseKey(pid: string, sid: string) { return SHOT_BASE_PREFIX + pid + '.' + sid }
+  function shotStateFingerprint(): string {
+    // 只统计会写回分镜的内容（提示词 / 图片参考槽 / 沿用上一帧），视频音频参考和参数不影响分镜
+    return JSON.stringify({
+      prompt: form.prompt || '',
+      refs: refs.value.filter(r => r.kind === 'image').map(r => {
+        const code = refAssetCode(r)
+        return {
+          asset: code,
+          iid: code ? '' : (r.iid || ''),
+          custom: code ? false : !!r.custom,
+          name: r.name || '',
+          role: code ? '' : (r.role || ''),
+          bytes: r.bytes || 0,
+        }
+      }),
+      tail: !!tailSelected.value,
+      ff: firstFrameIid.value || '',
+    })
+  }
+  function markShotBaseline() {
+    const ctx = prefillCtx.value
+    if (!ctx || ctx.type !== 'shot') { shotBaseline.value = null; return }
+    const pid = ctx.project || app.activeId || ''
+    const sid = String(ctx.shot || '').toUpperCase()
+    const key = pid + '|' + sid
+    const fp = shotStateFingerprint()
+    shotBaseline.value = { key, fp }
+    LS.set(shotBaseKey(pid, sid), fp)
+  }
+  function restoreShotBaseline() {
+    const ctx = prefillCtx.value
+    if (!ctx || ctx.type !== 'shot') { shotBaseline.value = null; return }
+    const pid = ctx.project || app.activeId || ''
+    const sid = String(ctx.shot || '').toUpperCase()
+    const fp = LS.get<string>(shotBaseKey(pid, sid), '')
+    if (fp) shotBaseline.value = { key: pid + '|' + sid, fp }
+    else markShotBaseline()
+  }
+  const shotDirty = computed(() => {
+    const ctx = prefillCtx.value
+    if (!ctx || ctx.type !== 'shot') return false
+    const pid = ctx.project || app.activeId || ''
+    const sid = String(ctx.shot || '').toUpperCase()
+    if (!shotBaseline.value || shotBaseline.value.key !== pid + '|' + sid) return false
+    return shotBaseline.value.fp !== shotStateFingerprint()
+  })
+
+  /** 把片场里的自定义参考图（本地文件 / 图片库未绑资产图）存入图片库，得到可写回分镜 refs 的 iid */
+  async function prepareImageRefsForShot(): Promise<Array<{ code: string; ref: RefItem }>> {
+    const mapped = refs.value.filter(r => r.kind === 'image').map(r => ({ code: refAssetCode(r), ref: r }))
+    for (const x of mapped) {
+      if (x.code || x.ref.iid) continue
+      if (x.ref.missing) throw new Error('参考图文件丢失：' + (x.ref.name || '未命名'))
+      const img = await draft.imageToPngData(x.ref)
+      const resp: any = await importImage({
+        data: img.data, w: img.w || x.ref.w || 0, h: img.h || x.ref.h || 0,
+        name: customRefName(x.ref),
+      })
+      const iid = String(resp?.image?.id || resp?.id || '')
+      if (!iid) throw new Error('保存参考图失败：服务端没有返回图片编号')
+      x.ref.iid = iid
+      x.ref.custom = true
+      draft.scheduleDraftSave()
+    }
+    return mapped
   }
 
   /** 从提示词里的 (S#) + <d>…</d> 解析台词，写回分镜时保持 dialogue 与编辑后的正文一致 */
@@ -177,9 +254,28 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       if (r && r.asset && r.name) names.set(String(r.asset).toUpperCase(), String(r.name))
     }
     const nextRefs: any[] = []
+    const seenKeys = new Set<string>()
     for (const x of mapped) {
-      if (!x.code || nextRefs.some(r => r.asset === x.code)) continue
-      nextRefs.push({ slot: nextRefs.length + 1, asset: x.code, name: names.get(x.code) || x.ref.role || x.ref.name || x.code, reuse: true })
+      const ref = x.ref
+      const code = String(x.code || '').trim().toUpperCase()
+      const iid = String(ref.iid || '').trim()
+      if (!code && !iid) continue
+      const key = code ? ('asset:' + code) : ('iid:' + iid)
+      if (seenKeys.has(key)) continue
+      seenKeys.add(key)
+      if (code) {
+        nextRefs.push({
+          slot: nextRefs.length + 1, asset: code,
+          name: names.get(code) || ref.role || ref.name || code, reuse: true,
+        })
+      } else {
+        const oldCustom = oldRefs.find(r => r && String(r.iid || '') === iid)
+        nextRefs.push({
+          slot: nextRefs.length + 1, type: 'custom', iid,
+          name: customRefName(ref), reuse: false,
+          ...(oldCustom && oldCustom.name && !String(ref.role || '').trim() ? { name: String(oldCustom.name) } : {}),
+        })
+      }
     }
     if (includeTail) {
       const oldTail = oldRefs.find(isTailRef)
@@ -220,15 +316,15 @@ export const useWorkbenchStore = defineStore('workbench', () => {
 
   /** 把片场当前提示词 / 参考图 / 台词写回绑定的分镜，再用服务端预填重算外观段并返回实际发送的 prompt。
    *  分镜里保存“未适配硬首帧”的规范稿，实际发送用服务端预填后的适配稿；只同步结构数据，不新增内容规则校验。 */
-  async function syncShotToStoryboard(): Promise<{ prompt: string; refsSynced: boolean }> {
+  async function syncShotToStoryboard(): Promise<{ prompt: string; refsSynced: boolean; tailMissing: boolean }> {
     const ctx = prefillCtx.value
-    if (!ctx || ctx.type !== 'shot') return { prompt: (form.prompt || '').trim(), refsSynced: false }
+    if (!ctx || ctx.type !== 'shot') return { prompt: (form.prompt || '').trim(), refsSynced: false, tailMissing: false }
     const pid = ctx.project || needPid()
     const sid = String(ctx.shot || '').toUpperCase()
     const rawPrompt = (form.prompt || '').trim()
     if (!rawPrompt) throw new Error('提示词为空')
-    const mapped = refs.value.filter(r => r.kind === 'image').map(r => ({ code: refAssetCode(r), ref: r }))
-    const refsSynced = mapped.every(x => !!x.code)
+    const mapped = await prepareImageRefsForShot()
+    const refsSynced = mapped.every(x => !!x.code || !!x.ref.iid)
 
     let canonicalPrompt = rawPrompt
     await updateStoryShot(pid, sid, info => {
@@ -237,7 +333,11 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       info.shot.prompt = canonicalPrompt
       const dialogue = extractDialogueFromPrompt(canonicalPrompt)
       if (dialogue !== null) info.shot.dialogue = dialogue
-      if (refsSynced) info.shot.refs = buildStoryRefs(info.project, info.shot, mapped, !!firstFrameIid.value, info.prevId)
+      if (refsSynced) {
+        const nextRefs = buildStoryRefs(info.project, info.shot, mapped, tailSelected.value, info.prevId)
+        if (!nextRefs.length) throw new Error('至少保留 1 张参考图再写回分镜')
+        info.shot.refs = nextRefs
+      }
     })
 
     const pre: any = await shotPrefill(pid, sid)
@@ -245,12 +345,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     let canonicalComposed = firstFrameIid.value ? unadaptPrompt(finalPrompt, canonicalPrompt) : finalPrompt
 
     if (firstFrameIid.value && !String(pre?.first_frame_iid || '')) {
-      // 尾帧已不可用：自动去掉硬首帧和对应参考槽，再按无尾帧重算一次
+      // 尾帧暂时不可用：保留“沿用上一帧”勾选和 prev_tail 槽位，只清掉硬首帧，生成前会提示缺上一镜成片
       firstFrameIid.value = ''
-      await updateStoryShot(pid, sid, info => {
-        info.shot.refs = buildStoryRefs(info.project, info.shot, mapped, false)
-        info.shot.prompt = canonicalPrompt
-      })
+      await updateStoryShot(pid, sid, info => { info.shot.prompt = canonicalPrompt })
       const pre2: any = await shotPrefill(pid, sid)
       finalPrompt = String(pre2?.prompt || canonicalPrompt)
       canonicalComposed = finalPrompt
@@ -261,7 +358,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     }
     form.prompt = finalPrompt
     try { await story.load() } catch {}
-    return { prompt: finalPrompt, refsSynced }
+    if (refsSynced) markShotBaseline()
+    return { prompt: finalPrompt, refsSynced, tailMissing: !!tailSelected.value && !firstFrameIid.value }
   }
 
   const tailBusy = ref(false)
@@ -283,7 +381,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     if (tailBusy.value || busy.value || imgBusy.value) return
     const ctx = prefillCtx.value
     if (!ctx || ctx.type !== 'shot') return
-    if (enable === !!firstFrameIid.value) return
+    if (enable === tailSelected.value) return
     if (!(form.prompt || '').trim()) { toast('提示词为空，无法更新', 'err'); return }
     tailBusy.value = true
     try {
@@ -291,8 +389,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       const sid = String(ctx.shot || '').toUpperCase()
       if (!enable) {
         let canonical = ''
-        const mappedNow = refs.value.filter(r => r.kind === 'image').map(r => ({ code: refAssetCode(r), ref: r }))
-        const allMappedNow = mappedNow.every(x => !!x.code)
+        const mappedNow = await prepareImageRefsForShot()
+        const allMappedNow = mappedNow.every(x => !!x.code || !!x.ref.iid)
         await updateStoryShot(pid, sid, info => {
           const baseCanonical = String(info.shot.prompt || '')
           canonical = unadaptPrompt((form.prompt || '').trim(), baseCanonical)
@@ -307,9 +405,11 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         const finalPrompt = String(pre?.prompt || canonical)
         await updateStoryShot(pid, sid, info => { info.shot.prompt = finalPrompt })
         firstFrameIid.value = ''
+        tailSelected.value = false
         form.prompt = finalPrompt
         await draft.saveDraftNow()
         try { await story.load() } catch {}
+        markShotBaseline()
         toast('已取消沿用上一帧，提示词与参考槽已同步更新', 'ok')
         return
       }
@@ -317,6 +417,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       // enable：先读当前镜头信息，加回 prev_tail 但先不更新 form.prompt；预填出尾帧后再落规范稿
       let prevId = '', baseCanonical = '', oldPrompt = '', oldDialogue: any = null
       let oldRefs: any[] = []
+      const mapped = await prepareImageRefsForShot()
       await updateStoryShot(pid, sid, info => {
         prevId = info.prevId
         if (!prevId) throw new Error('这是本场第一镜，没有上一镜可承接')
@@ -327,8 +428,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         info.shot.prompt = baseCanonical
         const dlg = extractDialogueFromPrompt(baseCanonical)
         if (dlg !== null) info.shot.dialogue = dlg
-        const mapped = refs.value.filter(r => r.kind === 'image').map(r => ({ code: refAssetCode(r), ref: r }))
-        const allMapped = mapped.every(x => !!x.code)
+        const allMapped = mapped.every(x => !!x.code || !!x.ref.iid)
         if (allMapped) {
           info.shot.refs = buildStoryRefs(info.project, info.shot, mapped, true, prevId)
         } else {
@@ -346,20 +446,17 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         throw e
       }
       const ff = String(pre?.first_frame_iid || '')
-      if (!ff) {
-        await updateStoryShot(pid, sid, info => { info.shot.refs = oldRefs; info.shot.prompt = oldPrompt; info.shot.dialogue = oldDialogue })
-        try { await story.load() } catch {}
-        toast(`上一镜 ${prevId} 还没有可用成片尾帧，先生成并设为 ${prevId} 成片`, 'err')
-        return
-      }
       const adapted = String(pre?.prompt || baseCanonical)
-      const canonicalComposed = unadaptPrompt(adapted, baseCanonical)
+      const canonicalComposed = ff ? unadaptPrompt(adapted, baseCanonical) : adapted
       await updateStoryShot(pid, sid, info => { info.shot.prompt = canonicalComposed })
+      tailSelected.value = true
       firstFrameIid.value = ff
       form.prompt = adapted
       await draft.saveDraftNow()
       try { await story.load() } catch {}
-      toast(`已启用沿用上一帧（${prevId} 尾帧作硬首帧），提示词与参考槽已同步更新`, 'ok')
+      markShotBaseline()
+      if (ff) toast(`已启用沿用上一帧（${prevId} 尾帧作硬首帧），提示词与参考槽已同步更新`, 'ok')
+      else toast(`已勾选沿用上一帧：${prevId} 还没有可用成片尾帧，生成前需先出 ${prevId} 成片`, 'ok')
     } catch (e: any) {
       toast('切换沿用上一帧失败：' + (e?.message || e), 'err')
     } finally {
@@ -396,7 +493,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       if (enable === hasTail) return true
 
       // 片场当前正绑着同一镜：直接走片场开关逻辑，保留片场草稿里的提示词/参考图修改并同步回分镜
-      if (sameWorkbenchShot(sid) && enable !== !!firstFrameIid.value) {
+      if (sameWorkbenchShot(sid) && enable !== tailSelected.value) {
         await togglePrevTail(enable)
         await story.load()
         const after = findShotContext(story.project as any, sid)
@@ -416,8 +513,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
           info.shot.dialogue = oldDialogue == null ? null : JSON.parse(JSON.stringify(oldDialogue))
         }).catch(() => {})
       }
-      const syncSameShot = async (ff: string, promptText: string) => {
+      const syncSameShot = async (ff: string, promptText: string, selected = true) => {
         if (!sameWorkbenchShot(sid)) return
+        tailSelected.value = selected
         firstFrameIid.value = ff
         form.prompt = promptText
         await draft.saveDraftNow()
@@ -442,7 +540,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         }
         const finalPrompt = String(pre?.prompt || canonical)
         await updateStoryShot(pid, sid, info => { info.shot.prompt = finalPrompt })
-        await syncSameShot('', finalPrompt)
+        await syncSameShot('', finalPrompt, false)
         await story.load()
         toast(`${sid} 已取消沿用上一帧，提示词与参考槽已同步更新`, 'ok')
         return true
@@ -450,9 +548,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
 
       const prevId = info0.prevId
       if (!prevId) throw new Error('这是本场第一镜，没有上一镜可承接')
-      const media = ((cur.project as any)?.shot_media || {})[prevId] || {}
-      const prevReady = !!(media.picked || (Array.isArray(media.videos) && media.videos.length))
-      if (!prevReady) throw new Error(`上一镜 ${prevId} 还没有可用成片尾帧，先生成并设为 ${prevId} 成片`)
 
       await updateStoryShot(pid, sid, info => {
         readOld(info)
@@ -469,16 +564,13 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         throw e
       }
       const ff = String(pre?.first_frame_iid || '')
-      if (!ff) {
-        await restoreOld()
-        throw new Error(`上一镜 ${prevId} 还没有可用成片尾帧，先生成并设为 ${prevId} 成片`)
-      }
       const adapted = String(pre?.prompt || oldPrompt)
-      const canonicalComposed = unadaptPrompt(adapted, oldPrompt)
+      const canonicalComposed = ff ? unadaptPrompt(adapted, oldPrompt) : adapted
       await updateStoryShot(pid, sid, info => { info.shot.prompt = canonicalComposed })
-      await syncSameShot(ff, adapted)
+      await syncSameShot(ff, adapted, true)
       await story.load()
-      toast(`${sid} 已启用沿用上一帧（${prevId} 尾帧作硬首帧），提示词与参考槽已同步更新`, 'ok')
+      if (ff) toast(`${sid} 已启用沿用上一帧（${prevId} 尾帧作硬首帧），提示词与参考槽已同步更新`, 'ok')
+      else toast(`${sid} 已勾选沿用上一帧：${prevId} 还没有可用成片尾帧，生成前需先出 ${prevId} 成片`, 'ok')
       return true
     } catch (e: any) {
       try { await story.load() } catch {}
@@ -529,7 +621,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       if (ctx) {
         const synced = await syncShotToStoryboard()
         promptToSend = synced.prompt
-        if (!synced.refsSynced) toast('提示词已同步回 ' + ctx.shot + '；有资产库外的参考图未写入分镜参考槽', 'err')
+        if (synced.tailMissing) throw new Error(`参考图不全：缺上一镜尾帧 ${tailSourceShot.value || '上一镜'}（先生成并绑定上一镜成片，或取消「沿用上一帧」）`)
+        if (!synced.refsSynced) toast('提示词已同步回 ' + ctx.shot + '；有参考图未能写入分镜参考槽', 'err')
         await draft.saveDraftNow()
       }
       const list = await draft.buildRefs()
@@ -649,6 +742,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const r = draft.makeRef('image', f, f.name, {
       w: it.w || 0, h: it.h || 0,
       asset: assetCode || undefined,
+      iid: assetCode ? undefined : String(it.id || ''),
+      custom: assetCode ? false : true,
       role: nm,
     })
     refs.value.push(r)
@@ -683,6 +778,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       const d: any = await assetPrefill(pid, c)
       prefillCtx.value = { type: 'asset', code: c, name: d.name || '', project: pid, bound: [] }
       firstFrameIid.value = ''
+      tailSelected.value = false
       setMode('image')
       if (d.size) imgParams.size = d.size
       form.prompt = d.styled_prompt || d.prompt || ''
@@ -704,6 +800,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       setMode('video')
       draft.clearRefs()
       const ffIid = String(d.first_frame_iid || '')
+      const hasTailRef = (d.refs || []).some((r: any) => r && r.type === 'prev_tail')
+      const tailFrom = hasTailRef ? String(((d.refs || []).find((r: any) => r && r.type === 'prev_tail') || {}).from_shot || '上一镜') : ''
+      tailSelected.value = hasTailRef
       firstFrameIid.value = ffIid
       let added = 0
       for (const r of d.refs || []) {
@@ -712,36 +811,46 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         if (added >= REF_LIMITS.image) break
         try {
           const f = await image.imageItemToFile({ id: r.iid, mtime: 0 })
-          const nm = (r.type === 'prev_tail'
+          const isTail = r.type === 'prev_tail'
+          const isCustom = r.type === 'custom' || (!r.asset && !!r.iid)
+          const nm = (isTail
             ? (r.name || ('上一镜结束帧 ' + (r.from_shot || '')))
-            : ((r.asset || '') + ' ' + (r.name || ''))).trim()
+            : (isCustom
+              ? String(r.name || '参考图')
+              : ((r.asset || '') + ' ' + (r.name || '')))).trim()
           const ref = draft.makeRef('image', f, nm + '.png', {
             role: nm,
-            asset: r.type === 'prev_tail' ? undefined : String(r.asset || '').toUpperCase(),
+            asset: isTail || isCustom ? undefined : String(r.asset || '').toUpperCase(),
+            iid: isCustom ? String(r.iid || '') : undefined,
+            custom: isCustom,
           })
           refs.value.push(ref)
           draft.uploadDraftFile(ref)
           added++
-        } catch (e: any) { toast('参考图拉取失败 ' + r.asset + '：' + e.message, 'err') }
+        } catch (e: any) { toast('参考图拉取失败 ' + (r.asset || r.name || '参考图') + '：' + e.message, 'err') }
       }
       if (d.size) form.size = d.size
       if (d.frames) form.frames = d.frames
       form.prompt = d.prompt || ''
       draft.saveDraftNow()
       if (d.missing && d.missing.length) {
-        toast('这些参考还没有可用图片：' + d.missing.join('、') + '（资产请先去资产库绑图；尾帧需先生成并绑定上一镜成片）', 'err')
+        const missingAssets = d.missing.filter((x: any) => !String(x || '').startsWith('上一镜尾帧'))
+        if (missingAssets.length) toast('这些参考还没有可用图片：' + missingAssets.join('、') + '（资产请先去资产库绑图，自定义参考图请重新选择文件）', 'err')
       }
-      toast(`已按镜头 ${id} 预填：${added} 张参考` + (ffIid ? ' + 尾帧作硬首帧' : '') + ` · ${((d.frames || form.frames) / 24).toFixed(1)}s · ${d.size || form.size} · 六段式 prompt 已填`, 'ok')
+      if (hasTailRef && !ffIid) toast(`已勾选沿用上一帧，但 ${tailFrom} 还没有可用成片尾帧`, 'ok')
+      toast(`已按镜头 ${id} 预填：${added} 张参考` + (ffIid ? ' + 尾帧作硬首帧' : (hasTailRef ? ` + 沿用上一帧（缺 ${tailFrom} 尾帧）` : '')) + ` · ${((d.frames || form.frames) / 24).toFixed(1)}s · ${d.size || form.size} · 六段式 prompt 已填`, 'ok')
+      markShotBaseline()
     }
   }
 
-  function clearPrefill() { prefillCtx.value = null; firstFrameIid.value = ''; draft.saveDraftNow() }
+  function clearPrefill() { prefillCtx.value = null; shotBaseline.value = null; firstFrameIid.value = ''; tailSelected.value = false; draft.saveDraftNow() }
   function clearFirstFrame() {
-    if (prefillCtx.value && prefillCtx.value.type === 'shot' && firstFrameIid.value) {
+    if (prefillCtx.value && prefillCtx.value.type === 'shot' && (firstFrameIid.value || tailSelected.value)) {
       void togglePrevTail(false)
       return
     }
     firstFrameIid.value = ''
+    tailSelected.value = false
     draft.saveDraftNow()
   }
 
@@ -835,6 +944,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     if (!prefillCtx.value && mode.value === 'video' && !/[?&]prefill=/.test(window.location.hash || '')) {
       try { await recoverShotContext() } catch {}
     }
+    restoreShotBaseline()
     await video.loadServerJobs()
     video.refreshArchive()
     image.loadImages()
@@ -859,7 +969,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     livePreviewUrl: video.livePreviewUrl,
     previewJob: video.previewJob, previewUrl: video.previewUrl, previewLoading: video.previewLoading, previewError: video.previewError,
     previewImage: image.previewImage,
-    images: image.images, imagesDir: image.imagesDir, prefillCtx, firstFrameIid,
+    images: image.images, imagesDir: image.imagesDir, prefillCtx, shotDirty, firstFrameIid, tailSelected,
     tailBusy, tailSourceShot, tailSourceReady, tailShotBusy,
     // actions
     addFiles: draft.addFiles, removeRef: draft.removeRef, clearRefs: draft.clearRefs, moveRef: draft.moveRef, replaceRefFile: draft.replaceRefFile,

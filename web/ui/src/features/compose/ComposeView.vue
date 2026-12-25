@@ -364,7 +364,7 @@ function fmtTime(ts: number) {
 
         <template v-if="viewShot">
           <video v-if="previewShot && previewShot.vid" :key="previewShot.vid" :src="wb.archiveVideoUrl(previewShot.vid)"
-                 :poster="wb.archivePosterUrl(previewShot.vid)" controls muted playsinline preload="metadata" class="preview-media"></video>
+                 :poster="wb.archivePosterUrl(previewShot.vid)" controls playsinline preload="metadata" class="preview-media"></video>
           <div v-else class="empty">
             这个镜头还没有选定成片。<br />
             <button class="btn sm" style="margin-top:8px" @click="goShot(viewShot)"><Icon name="clapper" :size="13" />去分镜页定位 {{ viewShot }}</button>

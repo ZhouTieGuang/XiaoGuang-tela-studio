@@ -159,6 +159,7 @@ def validate_project(project, media_ids=None) -> dict:
             if len(refs) > MAX_SHOT_REFS:
                 err("%s refs 共 %d 槽，超过上限 %d 张" % (label, len(refs), MAX_SHOT_REFS))
             seen_assets = set()
+            seen_custom_iids = set()
             tail_slot = None
             for j, r in enumerate(refs):
                 if not isinstance(r, dict):
@@ -183,6 +184,19 @@ def validate_project(project, media_ids=None) -> dict:
                         err("%s prev_tail.from_shot=%r 应为本场紧邻上一镜 %s" % (label, from_sid or "空", prev_sid))
                     continue
                 code = _code_upper(r.get("asset") or r.get("code"))
+                iid = str(r.get("iid") or "").strip()
+                is_custom = str(r.get("type") or "").strip().lower() == "custom" or (not code and bool(iid))
+                if is_custom:
+                    if j == 0:
+                        err("%s 第 1 槽必须是场景资产（SC），不能是自定义参考图" % label)
+                    if not iid:
+                        err("%s refs[%d] 自定义参考图缺少 iid" % (label, j))
+                    elif not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", iid):
+                        err("%s refs[%d].iid 格式不合法：%r" % (label, j, iid))
+                    elif iid in seen_custom_iids:
+                        err("%s 同一自定义参考图 %s 占多个槽位（一槽一图）" % (label, iid))
+                    seen_custom_iids.add(iid)
+                    continue
                 if not code:
                     err("%s refs[%d] 缺少 asset 编号" % (label, j))
                     continue

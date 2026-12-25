@@ -20,24 +20,23 @@ def _default_normalize_prompt(prompt, group, proj=None, code="", name=""):
 
 def _mock_six_part(sc_name, a1, a2, dialogue=None, speaker=None, tail_from=None):
     """按技能规范拼一段保证能过校验的六段式 mock prompt。"""
-    dlg_summary = ""
     dlg_line = ""
     if dialogue and speaker:
-        dlg_summary = "对白：%s“%s”（%d字）。" % (speaker["name"], dialogue, _han_count(dialogue))
         dlg_line = "1.4s <Subject 1> (%s) %s说道：<d>[Chinese] %s</d> " % (speaker["id"], speaker["name"], dialogue)
     tail_def, tail_ret = "", ""
     if tail_from:
-        tail_def = ("<Subject 3>: <Picture 4> 中的上一镜结束帧，仅承接人物姿态、站位朝向、道具位置与光线时刻；"
-                    "不复刻其景别、构图和虚化背景，场景空间、光色与布局以 <Picture 1> 为准。\n")
-        tail_ret = ("<Subject 3> (贯穿 [Shot 1]): 仅承接上一镜尾帧的姿态、道具位置与光线时刻，"
-                    "不沿用其景别与构图 from <Picture 4>.\n")
+        tail_def = ("<Subject 3>: <Picture 4> 本镜硬首帧（上一镜结束帧）：第 0 帧以该首帧为准，"
+                    "保持其景别、构图、人物站位、朝向与场景布局；后续动作从首帧自然延续。\n")
+        tail_ret = ("<Subject 3> (贯穿 [Shot 1]): 首帧承接上一镜尾帧的构图、景别、站位与朝向 "
+                    "from <Picture 4>.\n")
+    summary_prefix = "[keyframe completion + reference generation]" if tail_from else "[reference generation]"
     return ("subject_definitions:\n"
             "<Scene 1>: <Picture 1> %s空镜，低饱和青绿基调，光影方向自画左。\n"
             "<Subject 1>: <Picture 2> %s全身基准，立于%s中。\n"
             "<Subject 2>: <Picture 3> %s特写基准。\n"
             + tail_def +
             "\nsummary:\n"
-            "[reference generation] %s一场的核心交锋镜头。%s\n"
+            + summary_prefix + " %s一场的核心交锋镜头。\n"
             "\nretention_analysis:\n"
             "<Scene 1> (贯穿 [Shot 1]): 场景结构与光影方向全程一致 fully_preserved from <Picture 1>.\n"
             "<Subject 1> (贯穿 [Shot 1]): %s外观特征不变 fully_preserved from <Picture 2>.\n"
@@ -53,7 +52,7 @@ def _mock_six_part(sc_name, a1, a2, dialogue=None, speaker=None, tail_from=None)
             "环境风声、地面摩擦与器物轻响，无对白。\n"
             "\nnon_diegetic_music: N/A") % (
         sc_name, a1["name"], sc_name, a2["name"],
-        a1["name"], dlg_summary,
+        a1["name"],
         a1["name"], a2["name"],
         a1["name"], sc_name, a2["name"], a1["name"], a2["name"], a1["name"],
         a1["name"], a2["name"])
@@ -365,9 +364,10 @@ def _subject_sections(refs, asset_map):
             )
             continue
         code = str(r.get("asset") or "").strip().upper()
+        is_custom = str(r.get("type") or "").strip().lower() == "custom" or not code
         group, asset = asset_map.get(code, ("", {}))
-        name = str((asset or {}).get("name") or r.get("name") or code or "主体").strip()
-        appearance = _asset_appearance(asset, group)
+        name = str((asset or {}).get("name") or r.get("name") or code or ("参考图" if is_custom else "主体")).strip()
+        appearance = "" if is_custom else _asset_appearance(asset, group)
         if slot == 1:
             body = appearance if (appearance and name in appearance) else (
                 "%s，%s" % (name, appearance) if appearance else name)
@@ -377,6 +377,13 @@ def _subject_sections(refs, asset_map):
             )
             continue
         subj = slot - 1
+        if is_custom:
+            defs.append("<Subject %d>: <Picture %d> %s。" % (subj, slot, name))
+            rets.append(
+                "<Subject %d> (贯穿 [Shot 1]): %s的外观与关键特征 fully_preserved from <Picture %d>."
+                % (subj, name, slot)
+            )
+            continue
         body = appearance if (appearance and name in appearance) else (
             "%s，%s" % (name, appearance) if appearance else name)
         defs.append("<Subject %d>: <Picture %d> %s。" % (subj, slot, body))
@@ -517,6 +524,19 @@ def _bind_speaker_lines(prompt, refs, asset_map, speakers, dialogue):
     return prompt
 
 
+def _normalize_summary_prefix(prompt, has_tail):
+    """含 prev_tail 硬首帧的镜头，summary 任务前缀统一为 keyframe completion + reference generation。"""
+    text = str(prompt or "")
+    if not has_tail or not text:
+        return text
+    return re.sub(
+        r"(?m)^(summary:[ \t]*\n[ \t]*)\[reference generation\]",
+        r"\1[keyframe completion + reference generation]",
+        text,
+        count=1,
+    )
+
+
 def compose_prompt_with_assets(prompt, refs, asset_map, speakers=None, dialogue=None):
     """分镜提示词只保留 LLM/用户写的正文四段，角色外观段统一由资产库生成并覆盖旧内容。"""
     defs, rets = _subject_sections(refs or [], asset_map or {})
@@ -532,6 +552,7 @@ def compose_prompt_with_assets(prompt, refs, asset_map, speakers=None, dialogue=
         body = bodies["non_diegetic_music:"]
         parts.append("non_diegetic_music:" + (" " + body if body else " N/A"))
     text = "\n\n".join(parts)
+    text = _normalize_summary_prefix(text, any(is_prev_tail_ref(r) for r in (refs or [])))
     return _bind_speaker_lines(text, refs or [], asset_map or {}, speakers, dialogue)
 
 

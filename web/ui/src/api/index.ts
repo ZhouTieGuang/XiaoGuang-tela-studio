@@ -33,6 +33,9 @@ export const comfyStatus = (baseUrl: string) => api('/comfy/status', { method: '
 export const getLlm = () => api('/llm')
 export const saveLlm = (body: any) => api('/llm', { method: 'PATCH', json: body })
 export const llmChat = (body: any) => api('/llm/chat', { method: 'POST', json: body })
+// 中文编辑稿 → 实际提交模型的英文发送稿（只读预览；提交任务时后端仍会强制翻译）
+export const translatePreview = (body: any): Promise<any> =>
+  api('/translate/preview', { method: 'POST', json: body })
 
 /* ---------- 项目 / 故事 / 剧本 / 分镜 ---------- */
 export const listProjects = () => api('/projects')
@@ -111,6 +114,9 @@ export const deleteDraftFile = (fid: string) => api('/draft/files/' + encodeURIC
 
 /* ---------- 媒体 / 归档 / 合成 ---------- */
 export const listImages = () => api('/images')
+/** 把片场自定义参考图存入图片库，返回 { image: { id, ... } } */
+export const importImage = (body: { data: string; name?: string; w?: number; h?: number }) =>
+  api('/images', { method: 'POST', json: body })
 export const deleteImage = (iid: string) => api('/images/' + encodeURIComponent(iid), { method: 'DELETE' })
 export const imageFileUrl = (iid: string, mtime = 0) =>
   apiUrl('/images/' + encodeURIComponent(iid) + '/file') + '?variant=jpg' + (mtime ? '&t=' + mtime : '')
