@@ -430,42 +430,165 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def _download_update_file(url: str, dest: str, on_progress=None) -> tuple:
+def _download_update_file(url: str, dest: str, on_progress=None, expected_size: int = 0,
+                          max_attempts: int = 5) -> tuple:
+    """下载安装包到 dest，支持 HTTP Range 断点续传与同一次任务内自动重试。
+
+    - 已存在 dest + .part 时从其中断处续传（Range: bytes=<have>-）；
+    - 服务端忽略 Range 返回 200 时自动从头覆盖下载；
+    - 连接中断 / 读超时会自动重试，重试之间保留 .part；
+    - 失败时不再删除 .part，下次（或下次点击升级）可直接续传。
+    返回 (downloaded, total, resumed)。
+    """
+    import urllib.error
     import urllib.request
-    headers = {"User-Agent": "TelaStudio/2.0", "Accept": "application/octet-stream"}
-    req = urllib.request.Request(url, headers=headers)
+
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     part = dest + ".part"
-    downloaded = 0
-    last_cb = 0.0
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as fh:
-            total = int(resp.headers.get("Content-Length") or 0)
-            if on_progress:
-                on_progress(0, total)
-            while True:
-                chunk = resp.read(1024 * 1024)
-                if not chunk:
-                    break
-                fh.write(chunk)
-                downloaded += len(chunk)
-                now = time.time()
-                if on_progress and (now - last_cb >= 0.35):
-                    on_progress(downloaded, total)
-                    last_cb = now
-        os.replace(part, dest)
-        if on_progress:
-            on_progress(downloaded, total or downloaded)
-        return downloaded, total
-    except Exception as exc:
+    expected = int(expected_size or 0)
+    attempts = max(1, int(max_attempts or 1))
+    resumed_any = False
+    for attempt in range(1, attempts + 1):
         try:
-            if os.path.isfile(part):
-                os.remove(part)
+            have = os.path.getsize(part) if os.path.isfile(part) else 0
         except OSError:
-            pass
-        if isinstance(exc, UpdateError):
+            have = 0
+        if have < 0 or (expected > 0 and have > expected):
+            _remove_file_quiet(part)
+            have = 0
+        if expected > 0 and have == expected:
+            os.replace(part, dest)
+            if on_progress:
+                on_progress(have, expected)
+            return have, expected, resumed_any
+        headers = {"User-Agent": "TelaStudio/2.0", "Accept": "application/octet-stream",
+                   "Accept-Encoding": "identity"}
+        if have > 0:
+            headers["Range"] = "bytes=%d-" % have
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            resp = urllib.request.urlopen(req, timeout=60)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 416 and have > 0:
+                # 本地 .part 比远端文件还长或 Range 失效：清掉重下
+                _remove_file_quiet(part)
+                continue
+            if exc.code in (408, 425, 429) or exc.code >= 500:
+                if attempt < attempts:
+                    time.sleep(min(3.0, 0.8 * attempt))
+                    continue
+            raise UpdateError("下载安装包失败：HTTP %s %s" % (exc.code, exc.reason))
+        except Exception as exc:
+            if attempt < attempts:
+                time.sleep(min(3.0, 0.8 * attempt))
+                continue
+            raise UpdateError("下载安装包失败：%s（已保留已下载部分，重试时会自动续传）" % exc)
+        last_cb = 0.0
+        try:
+            status = int(getattr(resp, "status", 200) or 200)
+            if status == 206 and have > 0:
+                start, cr_total = _parse_content_range(resp.headers.get("Content-Range"))
+                if start is not None and start != have:
+                    resp.close()
+                    _remove_file_quiet(part)
+                    continue
+                total = cr_total or expected
+                mode = "ab"
+                start = have
+            else:
+                # 200（首次下载，或服务端忽略 Range）：从头写，覆盖残留 .part
+                total = int(resp.headers.get("Content-Length") or 0) or expected
+                start = 0
+                mode = "wb"
+            if expected and total and total != expected:
+                resp.close()
+                raise UpdateError("下载安装包失败：文件大小与 Release 声明不一致（服务器 %d，声明 %d）"
+                                  % (total, expected))
+            if start > 0:
+                resumed_any = True
+            if on_progress:
+                on_progress(start, total or expected or 0)
+            downloaded = start
+            with resp, open(part, mode) as fh:
+                while True:
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    downloaded += len(chunk)
+                    now = time.time()
+                    if on_progress and (now - last_cb >= 0.35):
+                        on_progress(downloaded, total or expected or 0)
+                        last_cb = now
+            if total and downloaded < total:
+                raise IOError("连接中断（已下载 %d / %d 字节）" % (downloaded, total))
+            if expected and downloaded != expected:
+                _remove_file_quiet(part)
+                raise UpdateError("下载安装包失败：大小不符（得到 %d 字节，期望 %d 字节）" % (downloaded, expected))
+            os.replace(part, dest)
+            if on_progress:
+                on_progress(downloaded, total or expected or downloaded)
+            return downloaded, total or expected or downloaded, resumed_any
+        except UpdateError:
             raise
-        raise UpdateError("下载安装包失败：%s" % exc)
+        except Exception as exc:
+            if attempt < attempts:
+                time.sleep(min(3.0, 0.8 * attempt))
+                continue
+            try:
+                kept = os.path.getsize(part) if os.path.isfile(part) else 0
+            except OSError:
+                kept = 0
+            raise UpdateError("下载安装包失败：%s（已保留已下载的 %s，重试时会自动续传）"
+                              % (exc, _fmt_bytes(kept)))
+    raise UpdateError("下载安装包失败：已重试 %d 次仍未成功" % attempts)
+
+
+def _remove_file_quiet(path: str) -> None:
+    try:
+        if path and os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def _parse_content_range(value):
+    """解析 `Content-Range: bytes <start>-<end>/<total>`，返回 (start, total)；total 为 * 时返回 0。"""
+    m = re.match(r"^\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$", str(value or ""), re.I)
+    if not m:
+        return None, None
+    total = int(m.group(3)) if m.group(3).isdigit() else 0
+    return int(m.group(1)), total
+
+
+def _update_download_paths(target: str, asset_name: str) -> tuple:
+    """固定下载位置（按目标版本 + 包名），用于跨次复用已完成安装包、以及 .part 断点续传。"""
+    safe_target = re.sub(r"[^0-9A-Za-z._-]", "_", str(target or "latest")).strip("_") or "latest"
+    safe_name = os.path.basename(str(asset_name or "tela-update.zip")) or "tela-update.zip"
+    zip_path = os.path.join(RT.update_dir, "update-v%s-%s" % (safe_target, safe_name))
+    return zip_path, zip_path + ".part"
+
+
+def _cleanup_stale_downloads(keep_zip: str = "", keep_part: str = "") -> None:
+    """清掉旧版遗留的 run_* 临时目录与其他版本的 update-v*.zip/.part；保留当前目标文件。"""
+    keep = {os.path.abspath(p) for p in (keep_zip, keep_part) if p}
+    try:
+        names = os.listdir(RT.update_dir)
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(RT.update_dir, name)
+        if os.path.isdir(path) and re.match(r"^run_\d+$", name):
+            shutil.rmtree(path, ignore_errors=True)
+        elif os.path.isfile(path) and name.startswith("update-v") \
+                and (name.endswith(".zip") or name.endswith(".zip.part")):
+            if os.path.abspath(path) not in keep:
+                _remove_file_quiet(path)
+
+
+def _cleanup_download_artifacts(zip_path: str) -> None:
+    _remove_file_quiet(zip_path)
+    _remove_file_quiet(zip_path + ".part")
 
 
 def _zip_safe_entries(zip_path: str) -> list:
@@ -595,14 +718,6 @@ def _wait_new_serve(url: str, timeout: float = 300.0):
     raise UpdateError("等待新版 tela serve 就绪超时（%.0fs）" % timeout)
 
 
-def _cleanup_update_dir(path: str):
-    try:
-        if path and os.path.isdir(path):
-            shutil.rmtree(path, ignore_errors=True)
-    except Exception:
-        pass
-
-
 def _cache_installed_version(version: str):
     with _UPDATE_LOCK:
         if isinstance(_UPDATE_CHECK.get("data"), dict):
@@ -620,26 +735,58 @@ def _update_worker(cfg: dict, url: str, info: dict, install_dir: str):
     is_install = (inst_flag is False) or (inst_flag is None and not current)
     kind = "install" if is_install else "upgrade"
     action = "安装" if is_install else "升级"
-    run_dir = os.path.join(RT.update_dir, "run_%d" % int(time.time()))
-    zip_path = os.path.join(run_dir, asset.get("name") or "tela-update.zip")
+    expected_size = int(asset.get("size") or 0)
+    zip_path, part_path = _update_download_paths(target, asset.get("name") or "")
     backup_dir = ""
     entries = []
     swapped = False
     serve_stopped = False
     started_at = time.time()
     _job_set(phase="downloading", kind=kind, message="正在下载 %s …" % (asset.get("name") or ""),
-             progress=0, downloaded=0, total=int(asset.get("size") or 0), error="", warning="",
+             progress=0, downloaded=0, total=expected_size, error="", warning="",
              backup_path="", asset_name=asset.get("name") or "", target_version=target,
              installed_version=current, started_at=started_at, finished_at=0, output="")
     try:
-        os.makedirs(run_dir, exist_ok=True)
+        os.makedirs(RT.update_dir, exist_ok=True)
+        _cleanup_stale_downloads(zip_path, part_path)
+
         def on_dl(done, total):
             pct = 0
             if total and total > 0:
                 pct = 5 + int(min(1.0, done / float(total)) * 55)
-            _job_set(phase="downloading", downloaded=int(done), total=int(total or asset.get("size") or 0),
+            _job_set(phase="downloading", downloaded=int(done), total=int(total or expected_size or 0),
                      progress=pct, message="正在下载 %s（%s）" % (asset.get("name") or "", _fmt_bytes(done)))
-        _download_update_file(asset.get("url") or "", zip_path, on_dl)
+
+        # 已完成但还没装成的安装包（上次校验后失败 / 进程意外退出）：直接跳过下载重新校验
+        reused = False
+        if os.path.isfile(zip_path):
+            try:
+                zsz = os.path.getsize(zip_path)
+            except OSError:
+                zsz = -1
+            if zsz > 0 and (not expected_size or zsz == expected_size):
+                reused = True
+            else:
+                _remove_file_quiet(zip_path)
+        if not reused and os.path.isfile(part_path) and expected_size:
+            try:
+                if os.path.getsize(part_path) > expected_size:
+                    _remove_file_quiet(part_path)
+            except OSError:
+                pass
+        if reused:
+            _job_set(phase="verifying", progress=58, message="检测到已下载的安装包，跳过下载，正在校验 SHA256 …",
+                     downloaded=os.path.getsize(zip_path), total=expected_size or os.path.getsize(zip_path))
+        else:
+            try:
+                have = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+            except OSError:
+                have = 0
+            if have > 0:
+                pct = (5 + int(min(1.0, have / float(expected_size)) * 55)) if expected_size else 0
+                _job_set(phase="downloading", downloaded=have, total=expected_size or 0, progress=pct,
+                         message="继续下载 %s（已下载 %s）…" % (asset.get("name") or "", _fmt_bytes(have)))
+            _download_update_file(asset.get("url") or "", zip_path, on_dl, expected_size=expected_size)
 
         _job_set(phase="verifying", progress=58, message="正在校验安装包 SHA256 …")
         sums_url = asset.get("checksum_url") or ""
@@ -651,6 +798,16 @@ def _update_worker(cfg: dict, url: str, info: dict, install_dir: str):
             raise UpdateError("SHA256SUMS.txt 中没有 %s 的校验值" % (asset.get("name") or ""))
         actual = sha256_file(zip_path)
         if actual.lower() != expected:
+            # 复用的旧包或续传拼接出的文件可能已损坏：删掉并完整重下一次再校验
+            _remove_file_quiet(zip_path)
+            _remove_file_quiet(part_path)
+            _job_set(phase="downloading", progress=0, downloaded=0,
+                     message="安装包校验未通过，正在重新完整下载 %s …" % (asset.get("name") or ""))
+            _download_update_file(asset.get("url") or "", zip_path, on_dl, expected_size=expected_size)
+            _job_set(phase="verifying", progress=58, message="正在校验安装包 SHA256 …")
+            actual = sha256_file(zip_path)
+        if actual.lower() != expected:
+            _cleanup_download_artifacts(zip_path)
             raise UpdateError("安装包 SHA256 校验失败（期望 %s…，实际 %s…）" % (expected[:12], actual[:12]))
         # 只校验压缩包条目（路径穿越 / 未允许的顶层条目），此时还不解压
         entries = _zip_safe_entries(zip_path)
@@ -699,7 +856,7 @@ def _update_worker(cfg: dict, url: str, info: dict, install_dir: str):
                 _job_set(phase="done", progress=100, kind=kind,
                          message="Tela 引擎已安装（v%s）；缺少视频模型，服务尚未启动" % new_ver,
                          installed_version=new_ver, finished_at=time.time(), warning=warn)
-                _cleanup_update_dir(run_dir)
+                _cleanup_download_artifacts(zip_path)
                 return
             start_res = start_serve(cfg, url)
             if not start_res.get("ok"):
@@ -708,7 +865,7 @@ def _update_worker(cfg: dict, url: str, info: dict, install_dir: str):
                 _job_set(phase="done", progress=100, kind=kind,
                          message="Tela 引擎已安装（v%s）；服务尚未启动" % new_ver,
                          installed_version=new_ver, finished_at=time.time(), warning=warn)
-                _cleanup_update_dir(run_dir)
+                _cleanup_download_artifacts(zip_path)
                 return
             try:
                 _wait_new_serve(url, timeout=300.0)
@@ -718,12 +875,12 @@ def _update_worker(cfg: dict, url: str, info: dict, install_dir: str):
                 _job_set(phase="done", progress=100, kind=kind,
                          message="Tela 引擎已安装（v%s）；服务尚未就绪" % new_ver,
                          installed_version=new_ver, finished_at=time.time(), warning=warn)
-                _cleanup_update_dir(run_dir)
+                _cleanup_download_artifacts(zip_path)
                 return
             _cache_installed_version(new_ver)
             _job_set(phase="done", progress=100, kind=kind, message="安装完成：Tela v%s，服务已启动" % new_ver,
                      installed_version=new_ver, finished_at=time.time())
-            _cleanup_update_dir(run_dir)
+            _cleanup_download_artifacts(zip_path)
             return
 
         _job_set(phase="restarting", progress=92, message="正在重启 tela serve 并加载权重 …")
@@ -734,7 +891,7 @@ def _update_worker(cfg: dict, url: str, info: dict, install_dir: str):
         _cache_installed_version(new_ver)
         _job_set(phase="done", progress=100, kind=kind, message="升级完成：Tela v%s" % new_ver,
                  installed_version=new_ver, finished_at=time.time())
-        _cleanup_update_dir(run_dir)
+        _cleanup_download_artifacts(zip_path)
         return
     except Exception as exc:
         err_msg = str(exc) or exc.__class__.__name__
@@ -774,7 +931,9 @@ def _update_worker(cfg: dict, url: str, info: dict, install_dir: str):
                 pass
         _job_set(phase="failed", kind=kind, error=err_msg, message=action + "失败：" + err_msg,
                  finished_at=time.time())
-        _cleanup_update_dir(run_dir)
+        # 失败时保留已下载的安装包 / .part：再次重试可直接校验安装或断点续传，不再从头下载
+        if not os.path.isfile(zip_path) and not os.path.isfile(part_path):
+            _cleanup_stale_downloads()
 
 
 def _fmt_bytes(n) -> str:
