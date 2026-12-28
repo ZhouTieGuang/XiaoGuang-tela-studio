@@ -12,6 +12,7 @@ const router = createRouter({
     { path: '/compose', component: () => import('@/features/compose/ComposeView.vue'), meta: { title: '合成' } },
     { path: '/gen', component: () => import('@/features/gen/GenView.vue'), meta: { title: '片场' } },
     { path: '/gen/archive', component: () => import('@/features/gen/ArchiveView.vue'), meta: { title: '归档成片' } },
+    { path: '/gen/images', component: () => import('@/features/gen/ImageArchiveView.vue'), meta: { title: '归档图片' } },
     { path: '/settings', component: () => import('@/features/settings/SettingsView.vue'), meta: { title: '设置' } },
     { path: '/:pathMatch(.*)*', redirect: '/projects' },
   ],

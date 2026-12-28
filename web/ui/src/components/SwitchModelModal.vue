@@ -63,7 +63,7 @@ function switchUiOnly() {
         <span class="muted small">（{{ wb.switchTarget === 'image' ? '图片模型' : '视频模型' }}）</span></div>
     </div>
     <p class="hint" style="margin:0 0 8px">
-      切换需要先卸载当前模型（结束 tela serve，释放显存），再用目标模型重新启动加载（约 15–60 秒），期间不能生成；提示词、参考素材、最近图片 / 任务 / 归档都会保留。
+      切换需要先卸载当前模型（结束 tela serve，释放显存），再用目标模型重新启动加载（约 15–60 秒），期间不能生成；视频与图片的提示词、参考素材会分别保留，切回即恢复，最近图片 / 任务 / 归档都会保留。
     </p>
     <p v-if="swWarn" class="hint" style="color:var(--err);margin:0 0 8px">{{ swWarn }}</p>
     <div v-if="wb.switching" class="row" style="margin-top:6px">

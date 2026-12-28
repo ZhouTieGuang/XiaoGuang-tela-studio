@@ -31,6 +31,55 @@ export function useDraft() {
   /* ---------- 参考素材 ---------- */
   const refs = ref<RefItem[]>([])
 
+  type GenMode = 'video' | 'image'
+  interface ModeSnapshot {
+    prompt: string
+    refs: RefItem[]
+    firstFrameIid: string
+    tailSelected: boolean
+  }
+  /** 视频 / 图片两种工作区各自的提示词与参考素材，切换模式时互不串用 */
+  const modeSnaps: Record<GenMode, ModeSnapshot> = {
+    video: { prompt: form.prompt || '', refs: [], firstFrameIid: '', tailSelected: false },
+    image: { prompt: '', refs: [], firstFrameIid: '', tailSelected: false },
+  }
+  function captureActiveSnapshot() {
+    const m = mode.value
+    modeSnaps[m] = {
+      prompt: form.prompt || '',
+      refs: refs.value,
+      firstFrameIid: m === 'video' ? (firstFrameIid.value || '') : '',
+      tailSelected: m === 'video' ? !!tailSelected.value : false,
+    }
+  }
+  /** 切换工作模式：先保存当前模式的提示词/参考素材，再恢复目标模式的，绝不把视频分镜参考带进图片模式 */
+  function switchMode(target: GenMode) {
+    const next: GenMode = target === 'image' ? 'image' : 'video'
+    if (next === mode.value) return
+    captureActiveSnapshot()
+    mode.value = next
+    LS.set('mode', next)
+    const s = modeSnaps[next]
+    form.prompt = s.prompt || ''
+    refs.value = Array.isArray(s.refs) ? s.refs : []
+    firstFrameIid.value = next === 'video' ? (s.firstFrameIid || '') : ''
+    tailSelected.value = next === 'video' ? !!s.tailSelected : false
+    scheduleDraftSave()
+  }
+  /** 查看某模式当前的提示词（不切换模式） */
+  function peekModePrompt(m: GenMode): string {
+    if (m === mode.value) return form.prompt || ''
+    return modeSnaps[m]?.prompt || ''
+  }
+
+  function tagList(list: RefItem[]) {
+    let p = 0, v = 0, a = 0
+    return list.map(r => {
+      if (r.kind === 'image') return `<Picture ${++p}>`
+      if (r.kind === 'video') return `<Video ${++v}>`
+      return `<Audio ${++a}>`
+    })
+  }
   const labels = computed(() => {
     let p = 0, v = 0, a = 0
     return refs.value.map(r => {
@@ -90,11 +139,13 @@ export function useDraft() {
   function addFiles(list: FileList | File[]) {
     const files = Array.from(list || [])
     const cnt = { ...refCounts.value }
-    const skipped = { image: 0, video: 0, audio: 0, total: 0, bad: 0 }
+    const skipped = { image: 0, video: 0, audio: 0, total: 0, bad: 0, wrongMode: 0 }
     const added: RefItem[] = []
     for (const f of files) {
       const kind = refKind(f)
       if (!kind) { skipped.bad++; continue }
+      // 图片模式只需要图片参考，避免把视频/音频素材混进来
+      if (mode.value === 'image' && kind !== 'image') { skipped.wrongMode++; continue }
       if (refs.value.length >= REF_LIMITS.total) { skipped.total++; continue }
       if (cnt[kind] >= REF_LIMITS[kind]) { skipped[kind]++; continue }
       const r = makeRef(kind, f, f.name, kind === 'image' ? { custom: true } : {})
@@ -113,6 +164,7 @@ export function useDraft() {
       scheduleDraftSave()
     }
     if (skipped.bad) toast('跳过 ' + skipped.bad + ' 个不支持的文件', 'err')
+    if (skipped.wrongMode) toast('图片模式只支持图片参考，已跳过 ' + skipped.wrongMode + ' 个视频/音频文件', 'err')
     const over: string[] = []
     if (skipped.total) over.push('参考合计最多 ' + REF_LIMITS.total + ' 个')
     if (skipped.image) over.push('图片最多 ' + REF_LIMITS.image + ' 张')
@@ -149,6 +201,10 @@ export function useDraft() {
   async function replaceRefFile(refId: string, file: File) {
     const r = refs.value.find(x => x.id === refId)
     if (!r) return
+    if (mode.value === 'image' && !file.type.startsWith('image')) {
+      toast('图片模式只能替换为图片文件', 'err')
+      return
+    }
     if (r.url.startsWith('blob:')) URL.revokeObjectURL(r.url)
     r.file = file
     r.url = URL.createObjectURL(file)
@@ -198,15 +254,34 @@ export function useDraft() {
   }
 
   /** 按调用顺序串行保存，避免旧请求晚返回把新草稿覆盖回旧内容；快照在调用时固定 */
+  function serializeMode(m: GenMode) {
+    if (m === mode.value) {
+      return {
+        prompt: form.prompt || '',
+        refs: refs.value.map(draftRefMeta),
+        first_frame_iid: m === 'video' ? (firstFrameIid.value || '') : '',
+        tail_selected: m === 'video' ? !!tailSelected.value : false,
+      }
+    }
+    const s = modeSnaps[m]
+    return {
+      prompt: s?.prompt || '',
+      refs: (s?.refs || []).map(draftRefMeta),
+      first_frame_iid: m === 'video' ? (s?.firstFrameIid || '') : '',
+      tail_selected: m === 'video' ? !!s?.tailSelected : false,
+    }
+  }
   function saveDraftNow(): Promise<void> {
     draftEpoch++
     draftSavePending++
     draftSaving.value = true
+    const videoSnap = serializeMode('video')
+    const imageSnap = serializeMode('image')
+    const activeSnap = mode.value === 'video' ? videoSnap : imageSnap
     const snapshot = {
-      prompt: form.prompt || '',
-      refs: refs.value.map(draftRefMeta),
-      first_frame_iid: firstFrameIid.value || '',
-      tail_selected: tailSelected.value,
+      mode: mode.value,
+      ...activeSnap,
+      modes: { video: videoSnap, image: imageSnap },
     }
     const run = async () => {
       try {
@@ -227,23 +302,51 @@ export function useDraft() {
       const d: any = await draftApi.get()
       if (ep !== draftEpoch) return
       const draft = d.draft || {}
-      firstFrameIid.value = String(draft.first_frame_iid || '')
-      tailSelected.value = !!(draft.tail_selected || firstFrameIid.value)
-      form.prompt = draft.prompt || ''
-      refs.value = (draft.refs || []).filter((x: any) => x && x.id).map((x: any): RefItem => ({
-        id: x.id, draftId: x.id, kind: x.kind || 'image', file: null,
-        url: draftApi.fileUrl(x.id), name: x.name || '', bytes: x.bytes || 0,
-        w: x.w || 0, h: x.h || 0, role: x.role || '', asset: x.asset || undefined,
-        iid: x.iid || undefined, custom: !!x.custom,
-        sizeMode: x.sizeMode || 'match', sizeMp: x.sizeMp || 0.92,
-        win: x.win || '', promptOnly: !!x.promptOnly, autoDesc: x.autoDesc || '',
-        missing: x.hasFile === false, draftUploaded: x.hasFile !== false, restored: true,
-      }))
-      const L = labels.value
-      refs.value.forEach((r, i) => {
-        if (r.autoDesc && !(form.prompt || '').includes(r.autoDesc)) r.autoDesc = ''
-        if (!r.autoDesc && L[i]) r.autoDesc = detectAutoDesc(L[i].tag, form.prompt || '')
-      })
+      const hydrateRefs = (list: any[]): RefItem[] => (Array.isArray(list) ? list : [])
+        .filter((x: any) => x && x.id)
+        .map((x: any): RefItem => ({
+          id: x.id, draftId: x.id, kind: x.kind || 'image', file: null,
+          url: draftApi.fileUrl(x.id), name: x.name || '', bytes: x.bytes || 0,
+          w: x.w || 0, h: x.h || 0, role: x.role || '', asset: x.asset || undefined,
+          iid: x.iid || undefined, custom: !!x.custom,
+          sizeMode: x.sizeMode || 'match', sizeMp: x.sizeMp || 0.92,
+          win: x.win || '', promptOnly: !!x.promptOnly, autoDesc: x.autoDesc || '',
+          missing: x.hasFile === false, draftUploaded: x.hasFile !== false, restored: true,
+        }))
+      const normalizeSnap = (m: GenMode, src: any): ModeSnapshot => {
+        const snap: ModeSnapshot = {
+          prompt: String(src?.prompt || ''),
+          refs: hydrateRefs(src?.refs || []),
+          firstFrameIid: m === 'video' ? String(src?.first_frame_iid || '') : '',
+          tailSelected: m === 'video' ? !!(src?.tail_selected || src?.first_frame_iid) : false,
+        }
+        const tags = tagList(snap.refs)
+        snap.refs.forEach((r, i) => {
+          if (r.autoDesc && !snap.prompt.includes(r.autoDesc)) r.autoDesc = ''
+          if (!r.autoDesc && tags[i]) r.autoDesc = detectAutoDesc(tags[i], snap.prompt)
+        })
+        return snap
+      }
+      const savedMode: GenMode | null = draft.mode === 'image' ? 'image' : (draft.mode === 'video' ? 'video' : null)
+      const legacyOwner: GenMode = savedMode || mode.value
+      const modes = (draft.modes && typeof draft.modes === 'object') ? draft.modes : null
+      for (const m of ['video', 'image'] as GenMode[]) {
+        let src: any = modes && modes[m] && typeof modes[m] === 'object' ? modes[m] : null
+        if (!src && m === legacyOwner) {
+          src = {
+            prompt: draft.prompt || '',
+            refs: draft.refs || [],
+            first_frame_iid: draft.first_frame_iid || '',
+            tail_selected: draft.tail_selected,
+          }
+        }
+        modeSnaps[m] = normalizeSnap(m, src || {})
+      }
+      const cur = modeSnaps[mode.value]
+      form.prompt = cur.prompt
+      refs.value = cur.refs
+      firstFrameIid.value = cur.firstFrameIid
+      tailSelected.value = cur.tailSelected
       if (draft.updated_at) draftSavedAt.value = +draft.updated_at || 0
     } catch {}
   }
@@ -421,6 +524,7 @@ export function useDraft() {
 
   return {
     form, mode, imgParams, customSizes, out, firstFrameIid, tailSelected,
+    switchMode, peekModePrompt,
     videoSizeManual, setVideoSize, applyDefaultVideoSize,
     refs, labels, refCounts, draftSaving, draftSavedAt,
     makeRef, appendTokens, uploadDraftFile,

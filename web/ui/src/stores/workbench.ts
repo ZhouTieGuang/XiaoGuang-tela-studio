@@ -35,6 +35,36 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   const imgBusy = ref(false)
   const prefillCtx = ref<PrefillCtx | null>(null)
   const PREFILL_LS = 'prefillCtx'
+  /** 视频（镜头上下文）和图片（资产上下文）各自保存，切换模式不会互相带走 */
+  const ctxByMode: { video: PrefillCtx | null; image: PrefillCtx | null } = { video: null, image: null }
+  function normalizePrefillCtx(raw: any): PrefillCtx | null {
+    if (!raw || typeof raw !== 'object') return null
+    const bound = Array.isArray(raw.bound) ? raw.bound.map(String).slice(-30) : []
+    if (raw.type === 'shot' && raw.shot) {
+      return { type: 'shot', shot: String(raw.shot).toUpperCase(), project: String(raw.project || ''), bound }
+    }
+    if (raw.type === 'asset' && raw.code) {
+      return { type: 'asset', code: String(raw.code).toUpperCase(), name: String(raw.name || ''), project: String(raw.project || ''), bound }
+    }
+    return null
+  }
+  function loadPrefillStore() {
+    ctxByMode.video = null
+    ctxByMode.image = null
+    const raw: any = LS.get(PREFILL_LS, null)
+    if (!raw || typeof raw !== 'object') return
+    if (raw.type === 'shot' || raw.type === 'asset') {
+      // 旧版单上下文格式：按类型迁移到对应模式槽
+      const ctx = normalizePrefillCtx(raw)
+      if (ctx) (ctx.type === 'shot' ? (ctxByMode.video = ctx) : (ctxByMode.image = ctx))
+      return
+    }
+    ctxByMode.video = normalizePrefillCtx(raw.video)
+    ctxByMode.image = normalizePrefillCtx(raw.image)
+  }
+  function storePrefillStore() {
+    LS.set(PREFILL_LS, { video: ctxByMode.video, image: ctxByMode.image })
+  }
 
   /* ---------- 各 feature 模块 ---------- */
   const draft = useDraft()
@@ -73,8 +103,20 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     draft.removeCustomSize(m, size, defaultVideoSize(activeAspect.value || DEFAULT_PROJECT_ASPECT))
   }
 
-  const modelsMod = useModels({ mode, form, busy, imgBusy })
+  const modelsMod = useModels({ mode, form, busy, imgBusy, onSetMode: activateMode })
   const { servedCheckpoint, servedMode, switchTarget, setMode, refreshModels } = modelsMod
+
+  /** 同步切换工作区：提示词 / 参考素材 / 首尾帧 / 绑定上下文全部按模式分开保存与恢复 */
+  function activateMode(target: 'video' | 'image') {
+    const next: 'video' | 'image' = target === 'image' ? 'image' : 'video'
+    if (next === mode.value) return
+    ctxByMode[mode.value] = normalizePrefillCtx(prefillCtx.value)
+    draft.switchMode(next)
+    prefillCtx.value = ctxByMode[next] ? normalizePrefillCtx(ctxByMode[next]) : null
+    shotBaseline.value = null
+    if (prefillCtx.value && prefillCtx.value.type === 'shot') restoreShotBaseline()
+    storePrefillStore()
+  }
 
   const video = useVideoJobs({ out })
   // 从后台标签切回来时：如果本地还有“生成中”任务，立即按服务端对齐一次状态，避免终态漏推送导致按钮一直禁用
@@ -88,7 +130,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     })
   }
   const image = useImageGen({
-    busy, imgBusy, switchTarget, servedMode, servedCheckpoint, form, imgParams, refs,
+    busy, imgBusy, switchTarget, servedMode, servedCheckpoint, form, imgParams, refs, prefillCtx,
     draft: {
       saveDraftNow: draft.saveDraftNow,
       cancelDraftTimer: draft.cancelDraftTimer,
@@ -103,16 +145,29 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
 
   function persistPrefillCtx(v: PrefillCtx | null) {
-    if (!v) { LS.set(PREFILL_LS, null); return }
-    const project = v.project || app.activeId || ''
-    if (v.type === 'shot') LS.set(PREFILL_LS, { type: 'shot', shot: v.shot, project })
-    else LS.set(PREFILL_LS, { type: 'asset', code: v.code, name: v.name, project })
+    ctxByMode[mode.value] = normalizePrefillCtx(v)
+    storePrefillStore()
   }
-  watch(prefillCtx, v => persistPrefillCtx(v))
+  watch(prefillCtx, v => persistPrefillCtx(v), { deep: true })
   watch(() => app.activeId, pid => {
+    if (!pid) return
+    let changed = false
+    for (const m of ['video', 'image'] as const) {
+      const c = ctxByMode[m]
+      if (c && c.project && c.project !== pid) { ctxByMode[m] = null; changed = true }
+    }
     const c = prefillCtx.value
-    if (c && c.project && pid && c.project !== pid) { prefillCtx.value = null; shotBaseline.value = null }
+    if (c && c.project && c.project !== pid) {
+      prefillCtx.value = null
+      shotBaseline.value = null
+      ctxByMode[mode.value] = null
+      changed = true
+    }
+    if (changed) storePrefillStore()
   })
+  function contextForMode(m: 'video' | 'image'): PrefillCtx | null {
+    return m === mode.value ? prefillCtx.value : (ctxByMode[m] || null)
+  }
 
   function refAssetCode(r: RefItem): string {
     if (r.asset) return String(r.asset).trim().toUpperCase()
@@ -617,6 +672,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
 
   /** 没有持久化的绑定上下文时（例如旧页面刷新），用草稿提示词精确匹配唯一分镜，恢复写回绑定 */
   async function recoverShotContext(): Promise<boolean> {
+    if (mode.value !== 'video') return false
     if (prefillCtx.value) return true
     const pid = app.activeId
     const prompt = (form.prompt || '').trim()
@@ -785,7 +841,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     draft.uploadDraftFile(r)
     draft.scheduleDraftSave()
     image.previewImage.value = null
-    setMode('video')
     toast('已加入参考素材 ' + draft.labels.value[refs.value.indexOf(r)].tag, 'ok')
   }
 
@@ -810,10 +865,11 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       const c = (code || '').trim().toUpperCase()
       if (!c) throw new Error('缺少资产编号')
       const d: any = await assetPrefill(pid, c)
-      prefillCtx.value = { type: 'asset', code: c, name: d.name || '', project: pid, bound: [] }
+      setMode('image')
+      prefillCtx.value = { type: 'asset', code: c, name: d.name || '', project: pid, bound: d.picked ? [String(d.picked)] : [] }
       firstFrameIid.value = ''
       tailSelected.value = false
-      setMode('image')
+      draft.clearRefs()
       if (d.size) imgParams.size = d.size
       form.prompt = d.styled_prompt || d.prompt || ''
       image.loadImages()
@@ -822,16 +878,17 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     } else if (pf === 'shot') {
       const id = (sid || '').trim().toUpperCase()
       if (!id) throw new Error('缺少镜头编号')
-      const cur = prefillCtx.value
-      if (cur && cur.type === 'shot' && cur.shot === id && (!cur.project || cur.project === pid) && (form.prompt || '').trim()) {
-        // 同一个镜头已经有片场草稿（可能含未写回分镜的修改），不拿分镜旧内容覆盖；要重载先点「取消绑定」
+      // 先看视频工作区里已经保留的镜头上下文（可能当前停在图片模式），同一镜头不拿分镜旧内容覆盖
+      const cur = contextForMode('video')
+      const videoPrompt = draft.peekModePrompt('video').trim()
+      if (cur && cur.type === 'shot' && cur.shot === id && (!cur.project || cur.project === pid) && videoPrompt) {
         setMode('video')
         toast(`已保留片场里的 ${id} 草稿；要重新从分镜加载，先点「取消绑定」再进入`, 'ok')
         return
       }
       const d: any = await shotPrefill(pid, id)
-      prefillCtx.value = { type: 'shot', shot: id, project: pid, bound: [] }
       setMode('video')
+      prefillCtx.value = { type: 'shot', shot: id, project: pid, bound: [] }
       draft.clearRefs()
       const ffIid = String(d.first_frame_iid || '')
       const hasTailRef = (d.refs || []).some((r: any) => r && r.type === 'prev_tail')
@@ -878,6 +935,15 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
 
   function clearPrefill() { prefillCtx.value = null; shotBaseline.value = null; firstFrameIid.value = ''; tailSelected.value = false; draft.saveDraftNow() }
+  /** 资产上下文下，自动/手动把图片绑到资产后同步已绑列表并持久化（刷新不丢「已绑」标记） */
+  function rememberAssetBound(iid: string) {
+    const ctx = prefillCtx.value
+    if (!ctx || ctx.type !== 'asset' || !iid) return
+    if (!ctx.bound.includes(iid)) {
+      ctx.bound = [...ctx.bound, iid].slice(-30)
+      persistPrefillCtx(ctx)
+    }
+  }
   function clearFirstFrame() {
     if (prefillCtx.value && prefillCtx.value.type === 'shot' && (firstFrameIid.value || tailSelected.value)) {
       void togglePrevTail(false)
@@ -894,7 +960,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     if (ctx.bound.includes(it.id)) { toast('这张图已绑定到 ' + ctx.code, 'err'); return }
     try {
       const d: any = await assetBind(needPid(), ctx.code, { iid: it.id, make_picked: true })
-      ctx.bound.push(it.id)
+      rememberAssetBound(it.id)
       toast(`已绑为 ${ctx.code} 主参考图` + (d.status_changed ? '，资产状态改为「沿用现图」' : ''), 'ok')
       story.load()
     } catch (e: any) { toast('绑定失败：' + e.message, 'err') }
@@ -959,26 +1025,22 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   async function boot() {
     eventBus.start()
     await draft.loadDraft()
-    // 刷新/重开页面后恢复片场绑定的镜头/资产上下文（否则修改不会再写回分镜）
-    const savedCtx = LS.get<any>(PREFILL_LS, null)
-    if (savedCtx && savedCtx.type === 'shot' && savedCtx.shot) {
-      if (!savedCtx.project || !app.activeId || savedCtx.project === app.activeId) {
-        prefillCtx.value = { type: 'shot', shot: String(savedCtx.shot).toUpperCase(), project: savedCtx.project || app.activeId || '', bound: [] }
-      } else {
-        LS.set(PREFILL_LS, null)
-      }
-    } else if (savedCtx && savedCtx.type === 'asset' && savedCtx.code) {
-      if (!savedCtx.project || !app.activeId || savedCtx.project === app.activeId) {
-        prefillCtx.value = { type: 'asset', code: String(savedCtx.code).toUpperCase(), name: String(savedCtx.name || ''), project: savedCtx.project || app.activeId || '', bound: [] }
-      } else {
-        LS.set(PREFILL_LS, null)
-      }
+    // 刷新/重开页面后恢复片场绑定的镜头/资产上下文（视频与图片各自独立）
+    loadPrefillStore()
+    const bootPid = app.activeId
+    let ctxCleaned = false
+    for (const m of ['video', 'image'] as const) {
+      const c = ctxByMode[m]
+      if (c && c.project && bootPid && c.project !== bootPid) { ctxByMode[m] = null; ctxCleaned = true }
     }
+    if (ctxCleaned) storePrefillStore()
+    prefillCtx.value = ctxByMode[mode.value] || null
     // 旧版本刷新后没有 prefillCtx：草稿提示词与某个分镜完全一致时自动恢复绑定（正在走 ?prefill= 路由时不抢跑）
     if (!prefillCtx.value && mode.value === 'video' && !/[?&]prefill=/.test(window.location.hash || '')) {
       try { await recoverShotContext() } catch {}
     }
-    restoreShotBaseline()
+    if (prefillCtx.value && prefillCtx.value.type === 'shot') restoreShotBaseline()
+    else shotBaseline.value = null
     await video.loadServerJobs()
     video.refreshArchive()
     image.loadImages()

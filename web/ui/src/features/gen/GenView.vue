@@ -105,9 +105,13 @@ const promptEl = ref<HTMLTextAreaElement | null>(null)
 const promptMinH = ref(0)
 let promptRO: ResizeObserver | null = null
 let promptRaf = 0
+const RECENT_IMAGE_LIMIT = 12
+const recentImages = computed(() => [...wb.images]
+  .sort((a, b) => Number(b.createdAt || b.mtime || 0) - Number(a.createdAt || a.mtime || 0))
+  .slice(0, RECENT_IMAGE_LIMIT))
 function syncPromptHeight() {
   if (!sideEl.value || !composeEl.value || !promptEl.value) return
-  if (wb.mode !== 'video' || window.innerWidth <= 1024) {
+  if (window.innerWidth <= 1024) {
     promptMinH.value = 0
     return
   }
@@ -135,7 +139,11 @@ onUnmounted(() => {
   promptRO?.disconnect()
   promptRO = null
 })
-watch(() => [wb.mode, wb.refs.length, wb.firstFrameIid], () => nextTick(schedulePromptHeight))
+watch(() => wb.mode, (m) => {
+  if (m === 'image') wb.loadImages()
+  nextTick(schedulePromptHeight)
+})
+watch(() => [wb.refs.length, wb.firstFrameIid], () => nextTick(schedulePromptHeight))
 
 /* ---------- 参考素材 ---------- */
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -304,12 +312,26 @@ const srvDot = computed(() => {
 /* ---------- 任务 / 图片 / 归档 ---------- */
 const shotCtx = computed(() => {
   const c = wb.prefillCtx
-  return c && c.type === 'shot' ? c : null
+  return c && c.type === 'shot' && wb.mode === 'video' ? c : null
 })
 const assetCtx = computed(() => {
   const c = wb.prefillCtx
-  return c && c.type === 'asset' ? c : null
+  return c && c.type === 'asset' && wb.mode === 'image' ? c : null
 })
+const assetInfo = computed(() => assetCtx.value ? story.findAsset(assetCtx.value.code) : null)
+const assetPicked = computed(() => String(assetInfo.value?.picked || ''))
+const assetMainInRefs = computed(() => {
+  const iid = assetPicked.value
+  const code = assetCtx.value?.code || ''
+  if (!iid) return false
+  return wb.refs.some(r => r.kind === 'image' && (String(r.iid || '') === iid || (!!code && String(r.asset || '').toUpperCase() === code.toUpperCase())))
+})
+function addAssetMainAsRef() {
+  const iid = assetPicked.value
+  if (!iid) return
+  if (assetMainInRefs.value) { toast('当前主参考图已在参考素材里', 'ok'); return }
+  wb.addImageAsRef({ id: iid, mtime: 0 })
+}
 
 /* ---------- 片场镜头上下文切换栏（场次 / 镜头 / 上一镜 / 下一镜） ---------- */
 const scenes = computed<Scene[]>(() => story.project?.scenes || [])
@@ -533,13 +555,28 @@ function onJobCoverLoad(j: any, e: Event) {
         <StatusBadge :tone="wb.mode === 'video' ? 'info' : 'purple'" :label="wb.mode === 'video' ? '视频生成' : '图片生成'" />
       </template>
       <template #actions>
-        <button class="btn" @click="router.push('/gen/archive')">
-          <Icon name="film" :size="14" />归档成片
-          <span class="pill">{{ wb.archiveList.length }}</span>
+        <button class="btn" @click="router.push(wb.mode === 'image' ? '/gen/images' : '/gen/archive')">
+          <Icon :name="wb.mode === 'image' ? 'image' : 'film'" :size="14" />{{ wb.mode === 'image' ? '归档图片' : '归档成片' }}
+          <span class="pill">{{ wb.mode === 'image' ? wb.images.length : wb.archiveList.length }}</span>
         </button>
       </template>
     </PageHeader>
-    <div class="shot-switch-bar" aria-label="镜头上下文切换">
+    <div v-if="assetCtx && wb.mode === 'image'" class="shot-switch-bar asset-context-bar" aria-label="资产上下文">
+      <span class="sw-label">资产</span>
+      <span class="asset-ctx-name"><b>{{ assetCtx.code }}</b> {{ assetInfo?.name || assetCtx.name || '未命名' }}</span>
+      <StatusBadge v-if="assetPicked" tone="ok" label="主图已绑定" />
+      <StatusBadge v-else tone="warn" label="未设主图" />
+      <span class="sw-chip" title="提交生成后自动设为该资产的主参考图">生成后自动设为主图</span>
+      <span class="grow"></span>
+      <button v-if="assetPicked" class="btn xs" :disabled="!canGen" title="把当前主参考图加入本次生成的参考素材" @click="addAssetMainAsRef">
+        <Icon name="image" :size="12" />{{ assetMainInRefs ? '主图已作参考' : '主图作参考' }}
+      </button>
+      <button class="btn xs ghost" @click="router.push({ path: '/assets', query: { asset: assetCtx.code } })">
+        <Icon name="chevron-left" :size="12" />回资产
+      </button>
+      <button class="btn xs ghost" @click="wb.clearPrefill()">取消绑定</button>
+    </div>
+    <div v-else-if="wb.mode === 'video'" class="shot-switch-bar" aria-label="镜头上下文切换">
       <div class="sw-field">
         <span class="sw-label">场次</span>
         <select :value="pickSceneId" :disabled="!scenes.length || switchingShot" aria-label="选择场次" @change="pickSceneId = ($event.target as HTMLSelectElement).value; onPickSceneChange()">
@@ -564,12 +601,6 @@ function onJobCoverLoad(j: any, e: Event) {
       <span v-if="switchingShot" class="small muted">切换中…</span>
       <span class="grow"></span>
       <button v-if="shotCtx" class="btn xs ghost" :disabled="switchingShot" @click="wb.clearPrefill()">取消绑定</button>
-    </div>
-    <div v-if="assetCtx" class="banner">
-      <Icon name="link" :size="15" />
-      正在为资产 <b>{{ assetCtx.code }} {{ assetCtx.name }}</b> 出图 —— 生成后点图片上的「↩ 绑为 {{ assetCtx.code }} 主参考图」即可回绑资产库
-      <span class="grow"></span>
-      <button class="btn xs ghost" @click="wb.clearPrefill()">取消绑定</button>
     </div>
 
     <div class="gen-workspace">
@@ -609,7 +640,9 @@ function onJobCoverLoad(j: any, e: Event) {
             <div class="prompt-foot">
               <span class="muted">{{ shotCtx
                 ? `已绑定 ${shotCtx.shot}：点「生成」会先写回分镜，提交前自动译为英文发送稿；提示词和参考图自动存服务端`
-                : '中文编辑，提交前自动译为英文发送稿；提示词与参考素材自动存服务端，重启不丢；自由草稿不会修改分镜' }}</span>
+                : assetCtx
+                  ? `已绑定资产 ${assetCtx.code}${assetCtx.name ? ' ' + assetCtx.name : ''} · 生成后自动设为主图${wb.refs.length ? '' : '；可点上方「主图作参考」加入参考'}`
+                  : '中文编辑，提交前自动译为英文发送稿；提示词与参考素材按图片/视频模式分别保存，重启不丢' }}</span>
               <span class="row" style="gap:6px;flex-wrap:nowrap">
                 <span v-if="promptChangedSincePreview" class="hint" style="margin:0;color:var(--warn,#e0a000)" title="中文稿已修改，提交模型前会按新内容重新翻译">已修改 · 待重译</span>
                 <button class="btn xs" :disabled="!promptLen" title="按实际发送格式翻译为英文（不改项目中文稿）" @click="openEnPreview">
@@ -642,7 +675,9 @@ function onJobCoverLoad(j: any, e: Event) {
             <button class="btn sm icon" title="添加文件" aria-label="添加文件" @click="pickFiles"><Icon name="plus" :size="14" /></button>
             <button class="btn sm ghost icon" title="清空参考素材" aria-label="清空参考素材" :disabled="!wb.refs.length" @click="clearRefs"><Icon name="trash" :size="14" /></button>
           </div>
-          <div class="small muted" style="margin-bottom:8px">图 {{ wb.refCounts.image }}/{{ REF_LIMITS.image }} · 视 {{ wb.refCounts.video }}/{{ REF_LIMITS.video }} · 音 {{ wb.refCounts.audio }}/{{ REF_LIMITS.audio }}</div>
+          <div class="small muted" style="margin-bottom:8px">{{ wb.mode === 'image'
+            ? `图 ${wb.refCounts.image}/${REF_LIMITS.image}`
+            : `图 ${wb.refCounts.image}/${REF_LIMITS.image} · 视 ${wb.refCounts.video}/${REF_LIMITS.video} · 音 ${wb.refCounts.audio}/${REF_LIMITS.audio}` }}</div>
           <label v-if="shotCtx && wb.mode === 'video'" class="tail-toggle" :class="{ disabled: tailDisabled }" :title="tailHint">
             <input type="checkbox" :checked="tailChecked" :disabled="tailDisabled" @change="onTailToggle" />
             <span class="tail-label">沿用上一帧</span>
@@ -700,8 +735,8 @@ function onJobCoverLoad(j: any, e: Event) {
               <span class="small" style="opacity:.75">拖进来也可以</span>
             </button>
           </div>
-          <input ref="fileInput" type="file" multiple accept="image/*,video/*,audio/*" style="display:none" @change="onFileChange" />
-          <input ref="replaceInput" type="file" accept="image/*,video/*,audio/*" style="display:none" @change="onReplaceChange" />
+          <input ref="fileInput" type="file" multiple :accept="wb.mode === 'image' ? 'image/*' : 'image/*,video/*,audio/*'" style="display:none" @change="onFileChange" />
+          <input ref="replaceInput" type="file" :accept="wb.mode === 'image' ? 'image/*' : 'image/*,video/*,audio/*'" style="display:none" @change="onReplaceChange" />
         </div>
 
         <!-- 参数：按模式分开 -->
@@ -929,25 +964,33 @@ function onJobCoverLoad(j: any, e: Event) {
           </div>
           <div class="card">
             <div class="card-head">
-              <span class="card-title">图片库</span>
+              <span class="card-title">最近图片</span>
               <span class="pill">{{ wb.images.length }}</span>
               <span class="grow"></span>
               <button class="btn sm" @click="wb.loadImages()"><Icon name="refresh" :size="13" />刷新</button>
             </div>
             <div v-if="!wb.images.length" class="empty">还没有图片。写好提示词，点「生成图片」。生成后点图片可预览 / 加参考 / 绑资产。</div>
-            <div v-else class="img-grid">
-              <div v-for="it in wb.images" :key="it.id" class="img-item" :title="(it as any).prompt_zh || it.prompt || ''" @click="wb.previewImage = it">
-                <div class="pic"><img :src="wb.imageUrl(it)" loading="lazy" alt="" /></div>
-                <div class="cap">{{ ((it as any).prompt_zh || it.prompt || it.id || '').slice(0, 28) }}</div>
-                <div class="tools">
-                  <button v-if="assetCtx" class="bind" :disabled="assetCtx.bound.includes(it.id)" @click.stop="wb.bindImageToAsset(it)">
-                    {{ assetCtx.bound.includes(it.id) ? '已绑' : '↩ 绑 ' + assetCtx.code }}
-                  </button>
-                  <button @click.stop="wb.addImageAsRef(it)">＋参考</button>
+            <template v-else>
+              <div class="small muted" style="margin-bottom:8px">最近 {{ recentImages.length }} 张 · 共 {{ wb.images.length }} 张</div>
+              <div class="img-grid">
+                <div v-for="it in recentImages" :key="it.id" class="img-item" :title="(it as any).prompt_zh || it.prompt || ''" @click="wb.previewImage = it">
+                  <div class="pic"><img :src="wb.imageUrl(it)" loading="lazy" alt="" /></div>
+                  <div class="cap">{{ ((it as any).prompt_zh || it.prompt || it.id || '').slice(0, 28) }}</div>
+                  <div class="tools">
+                    <button v-if="assetCtx && wb.mode === 'image'" class="bind" :disabled="assetCtx.bound.includes(it.id)" @click.stop="wb.bindImageToAsset(it)">
+                      {{ assetCtx.bound.includes(it.id) ? '已绑' : '↩ 绑 ' + assetCtx.code }}
+                    </button>
+                    <button @click.stop="wb.addImageAsRef(it)">＋参考</button>
+                  </div>
                 </div>
               </div>
-            </div>
-            <div v-if="wb.imagesDir" class="hint">图片库目录：{{ wb.imagesDir }}</div>
+              <div class="row" style="margin-top:10px;justify-content:center">
+                <button class="btn sm" @click="router.push('/gen/images')">
+                  查看全部 {{ wb.images.length }} 张<Icon name="chevron-right" :size="13" />
+                </button>
+              </div>
+            </template>
+            <div v-if="wb.imagesDir" class="hint">图片目录：{{ wb.imagesDir }}</div>
           </div>
         </template>
       </div>

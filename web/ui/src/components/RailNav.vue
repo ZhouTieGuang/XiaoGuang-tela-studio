@@ -47,7 +47,15 @@ const isOn = (to: string) => route.path === to || route.path.startsWith(to + '/'
     </button>
     <div class="rail-grow"></div>
     <div class="rail-sep"></div>
-    <button class="rail-btn" :class="{ on: isOn('/gen') }" title="片场 · 自由生图 / 生视频" @click="router.push('/gen')">
+    <button class="rail-btn" :class="{ on: route.path === '/gen/archive' }" title="归档成片 · 片场已归档视频" @click="router.push('/gen/archive')">
+      <span class="rail-ico"><Icon name="film" :size="19" /></span>
+      <span class="rail-lbl">归档成片</span>
+    </button>
+    <button class="rail-btn" :class="{ on: route.path === '/gen/images' }" title="归档图片 · 全部已生成图片" @click="router.push('/gen/images')">
+      <span class="rail-ico"><Icon name="image" :size="19" /></span>
+      <span class="rail-lbl">归档图片</span>
+    </button>
+    <button class="rail-btn" :class="{ on: route.path === '/gen' }" title="片场 · 自由生图 / 生视频" @click="router.push('/gen')">
       <span class="rail-ico"><Icon name="sparkles" :size="19" /></span>
       <span class="rail-lbl">片场</span>
     </button>

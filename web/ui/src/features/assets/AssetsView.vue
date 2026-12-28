@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useStoryStore, type Asset, type Speaker } from '@/stores/story'
 import { useWorkbenchStore } from '@/stores/workbench'
 import { useAppStore } from '@/stores/app'
@@ -18,6 +18,7 @@ const story = useStoryStore()
 const wb = useWorkbenchStore()
 const app = useAppStore()
 const route = useRoute()
+const router = useRouter()
 
 const GROUPS = [
   { key: 'characters' as const, label: '人物资产', hint: 'C 编号' },
@@ -39,6 +40,7 @@ const pickFor = ref<Asset | null>(null)
 const viewImg = ref<{ url: string; title: string; sub: string } | null>(null)
 const speakersDraft = ref('')
 const submitting = ref<Record<string, boolean>>({})
+const openingGen = reactive<Record<string, boolean>>({})
 const detailCode = ref('')
 const pickMode = ref(false)
 const selected = ref<string[]>([])
@@ -182,11 +184,23 @@ async function cancelBatch() {
 function syncSpeakers() {
   speakersDraft.value = (story.project?.speakers || []).map(s => `${s.id}=${s.name}`).join('、')
 }
+/** 消费掉 URL 上的 ?asset=，避免关闭详情或从片场返回/刷新后又被自动弹开 */
+function consumeAssetQuery() {
+  if (route.query.asset === undefined) return
+  const q: any = { ...route.query }
+  delete q.asset
+  router.replace({ path: '/assets', query: q })
+}
+function closeDetail() {
+  detailCode.value = ''
+  consumeAssetQuery()
+}
 function openQueryAsset() {
   const code = String(route.query.asset || '').trim().toUpperCase()
   if (!code) return
   const a = story.findAsset(code)
   if (a) detailCode.value = a.code
+  consumeAssetQuery()
 }
 async function refreshAll() {
   await story.flushNow()
@@ -275,6 +289,21 @@ function isImgRunning(a: Asset) { return jobFor(a)?.status === 'running' || !!su
  * 直接在卡片上生图（不弹窗）：提交服务端后台任务 → 卡片顶部进度条 → 完成后自动设为主图。
  * withRef=true 时带当前主图作为参考（仅 Tela · Ideogram 通道支持）。
  */
+/** 带着该资产提示词 / 尺寸进入片场图片模式，便于继续微调参考图、参数后再出图 */
+async function openInGen(a: Asset) {
+  if (openingGen[a.code]) return
+  openingGen[a.code] = true
+  try {
+    await story.flushNow()
+    detailCode.value = ''
+    await router.push({ path: '/gen', query: { prefill: 'asset', code: a.code } })
+  } catch (e: any) {
+    toast('打开片场失败：' + (e?.message || e), 'err')
+  } finally {
+    openingGen[a.code] = false
+  }
+}
+
 async function genAsset(a: Asset, withRef = false) {
   if (batchRunning.value) { toast('一键生图正在排队执行，等它结束再单独操作', 'ok'); return }
   if (isImgRunning(a)) { toast(`${a.code} 正在生图，等它完成`, 'ok'); return }
@@ -474,6 +503,9 @@ function saveSpeakers() {
               </div>
               <div class="asset-tile-actions" @click.stop>
                 <button class="btn xs" @click="openDetail(a)"><Icon name="edit" :size="12" />详情</button>
+                <button class="btn xs" :disabled="openingGen[a.code]" title="去片场微调提示词 / 参数后出图" @click="openInGen(a)">
+                  <span v-if="openingGen[a.code]" class="spin"></span><Icon v-else name="palette" :size="12" />片场
+                </button>
                 <button class="btn xs" :disabled="batchRunning || isImgRunning(a) || !a.image_prompt" @click="genAsset(a)">
                   <span v-if="isImgRunning(a)" class="spin"></span><Icon v-else name="sparkles" :size="12" />生图
                 </button>
@@ -484,7 +516,7 @@ function saveSpeakers() {
       </div>
     </template>
 
-    <Drawer v-if="detailAsset" :title="`${detailAsset.code} · ${detailAsset.name || '未命名资产'}`" :width="520" @close="detailCode = ''">
+    <Drawer v-if="detailAsset" :title="`${detailAsset.code} · ${detailAsset.name || '未命名资产'}`" :width="520" @close="closeDetail">
       <div class="asset-detail">
         <div class="asset-detail-top">
           <div class="asset-detail-pic" :class="{ bound: !!detailAsset.picked }"
@@ -513,7 +545,7 @@ function saveSpeakers() {
               <span class="status-badge" :class="detailAsset.picked ? 'ok' : ''"><i class="sb-dot"></i>{{ detailAsset.picked ? '主参考图已绑定' : '未绑主参考图' }}</span>
               <span v-if="detailAsset.appears" class="faint small truncate" style="max-width:180px" :title="detailAsset.appears">出现：{{ detailAsset.appears }}</span>
             </div>
-            <div class="row" style="margin-top:10px;gap:6px">
+            <div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap">
               <button class="btn sm" @click="openPick(detailAsset)"><Icon name="image" :size="13" />选图</button>
               <button class="btn sm primary" :disabled="batchRunning || isImgRunning(detailAsset) || !detailAsset.image_prompt" @click="genAsset(detailAsset)">
                 <span v-if="isImgRunning(detailAsset)" class="spin"></span><Icon v-else name="sparkles" :size="13" />
@@ -522,6 +554,9 @@ function saveSpeakers() {
               <button class="btn sm" :disabled="!detailAsset.picked || batchRunning || isImgRunning(detailAsset)" @click="genAsset(detailAsset, true)"
                       :title="wb.imageProvider() === 'tela' ? '带主图作参考再生成一张（自动设为主图）' : 'z-image 为文生图，不支持参考图'">
                 <Icon name="refresh" :size="13" />拿主图再生成
+              </button>
+              <button class="btn sm" :disabled="openingGen[detailAsset.code]" title="去片场微调提示词 / 参考图 / 参数后再出图" @click="openInGen(detailAsset)">
+                <span v-if="openingGen[detailAsset.code]" class="spin"></span><Icon v-else name="palette" :size="13" />片场出图
               </button>
             </div>
           </div>

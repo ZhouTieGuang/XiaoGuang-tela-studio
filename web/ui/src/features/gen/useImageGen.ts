@@ -4,7 +4,7 @@ import { listImages, deleteImage as apiDeleteImage, imageFileUrl, listImageJobs 
 import { toast } from '@/toast'
 import { useAppStore } from '@/stores/app'
 import { useStoryStore } from '@/stores/story'
-import { isIdeogram, type ImageItem, type ImageJob } from './types'
+import { isIdeogram, type ImageItem, type ImageJob, type PrefillCtx } from './types'
 
 export function useImageGen(ctx: {
   busy: Ref<boolean>
@@ -14,6 +14,7 @@ export function useImageGen(ctx: {
   servedCheckpoint: () => string
   form: any
   imgParams: any
+  prefillCtx?: Ref<PrefillCtx | null>
   draft: {
     saveDraftNow: () => Promise<void>
     cancelDraftTimer: () => void
@@ -30,6 +31,7 @@ export function useImageGen(ctx: {
   const imagesDir = ref('')
   const previewImage = ref<ImageItem | null>(null)
   const imageJobs = ref<ImageJob[]>([])
+  const activeGenJobId = ref('')
   let imgJobsHydrated = false
   const imgJobsSeen = new Set<string>()
 
@@ -85,21 +87,39 @@ export function useImageGen(ctx: {
       const result = j.result || ({} as any)
       const secs = (j.elapsed != null ? j.elapsed : result.elapsed)
       const secTxt = (secs !== '' && secs != null) ? ' · ' + secs + 's' : ''
+      const fromWorkbench = owner.type === 'gen' || (!!activeGenJobId.value && j.id === activeGenJobId.value)
+      function finishWorkbenchJob() {
+        if (!fromWorkbench) return
+        imgBusy.value = false
+        if (j.id === activeGenJobId.value) activeGenJobId.value = ''
+      }
       if (j.status === 'done') {
         needImages = true
         if (owner.type === 'asset') {
           assetDone = true
-          const st = j.bound && j.bound.status_changed ? '，状态改为「沿用现图」' : ''
-          toast(`${owner.code} 图片已生成并设为主图${st}${secTxt}`, 'ok')
+          const assetCtx = ctx.prefillCtx?.value
+          const iid = String(result.iid || result.id || '')
+          const bindFailed = !!(j.bound && j.bound.ok === false)
+          if (assetCtx && assetCtx.type === 'asset' && String(assetCtx.code).toUpperCase() === String(owner.code || '').toUpperCase()
+              && iid && !bindFailed && !assetCtx.bound.includes(iid)) {
+            assetCtx.bound.push(iid)
+          }
+          finishWorkbenchJob()
+          if (bindFailed) {
+            toast(`${owner.code} 图片已生成，但自动设为主图失败：${j.bound?.error || '绑定失败'}${secTxt}`, 'err')
+          } else {
+            const st = j.bound && j.bound.status_changed ? '，状态改为「沿用现图」' : ''
+            toast(`${owner.code} 图片已生成并设为主图${st}${secTxt}`, 'ok')
+          }
         } else if (owner.type === 'gen') {
-          imgBusy.value = false
+          finishWorkbenchJob()
           newDoneGen = j
           toast('图片已生成' + secTxt, 'ok')
         } else {
           toast('图片已生成' + secTxt, 'ok')
         }
       } else if (j.status === 'failed') {
-        if (owner.type === 'gen') imgBusy.value = false
+        finishWorkbenchJob()
         const fkey = j.id + ':fail'
         if (!imgJobsSeen.has(fkey)) {
           imgJobsSeen.add(fkey)
@@ -119,7 +139,9 @@ export function useImageGen(ctx: {
       }
     }
     // 有工作台生图任务在跑时，按钮保持转圈
-    if (imageJobs.value.some(j => j.status === 'running' && (j.owner || {}).type === 'gen')) imgBusy.value = true
+    if (imageJobs.value.some(j => j.status === 'running' && (
+      (j.owner || {}).type === 'gen' || (!!activeGenJobId.value && j.id === activeGenJobId.value)
+    ))) imgBusy.value = true
   }
 
   async function loadImageJobs() {
@@ -201,11 +223,22 @@ export function useImageGen(ctx: {
     }
     imgBusy.value = true
     try {
+      // 资产上下文：提交时带 owner=asset，完成后由服务端自动设为该资产主参考图
+      const pctx = ctx.prefillCtx?.value && ctx.prefillCtx.value.type === 'asset' ? ctx.prefillCtx.value : null
+      const owner = pctx
+        ? { type: 'asset', code: pctx.code, project: pctx.project || app.activeId || '' }
+        : { type: 'gen' }
       // 走服务端后台任务：刷新/关页面也会继续跑，完成后自动回填图片库并预览
-      await startImageJob({
+      const job = await startImageJob({
         prompt: form.prompt, size: imgParams.size, steps: imgParams.steps, seed: imgParams.seed,
-        refsData, owner: { type: 'gen' },
+        refsData, owner,
       })
+      if (job?.id && job.status === 'running') activeGenJobId.value = job.id
+      else {
+        // 极端情况下 SSE 已先一步完成/失败（或服务端直接返回终态），避免按钮一直转圈
+        activeGenJobId.value = ''
+        imgBusy.value = false
+      }
     } catch (e: any) {
       imgBusy.value = false
       toast('图片生成提交失败：' + e.message, 'err')

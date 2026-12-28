@@ -11,6 +11,7 @@ export function useModels(ctx: {
   form: any
   busy: Ref<boolean>
   imgBusy: Ref<boolean>
+  onSetMode?: (m: 'video' | 'image') => void
 }) {
   const app = useAppStore()
   const { mode, form, busy, imgBusy } = ctx
@@ -42,8 +43,11 @@ export function useModels(ctx: {
   }
 
   function setMode(m: 'video' | 'image') {
-    mode.value = m === 'image' ? 'image' : 'video'
-    LS.set('mode', mode.value)
+    const next: 'video' | 'image' = m === 'image' ? 'image' : 'video'
+    // 交给 workbench 同步切换两套提示词 / 参考素材 / 上下文
+    if (ctx.onSetMode) { ctx.onSetMode(next); return }
+    mode.value = next
+    LS.set('mode', next)
   }
 
   function requestMode(target: 'video' | 'image') {

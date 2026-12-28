@@ -112,6 +112,45 @@ def test_draft_and_draft_files(client):
     assert client.get("/api/v1/draft/files/img_ok123456").status_code == 404
 
 
+def test_draft_mode_snapshots_persist_separately(client):
+    payload = {
+        "mode": "image",
+        "prompt": "图片提示词",
+        "refs": [{"id": "img_img000001", "kind": "image", "asset": "c01"}],
+        "modes": {
+            "image": {
+                "prompt": "图片提示词",
+                "refs": [{"id": "img_img000001", "kind": "image", "asset": "c01"}],
+                "first_frame_iid": "",
+                "tail_selected": False,
+            },
+            "video": {
+                "prompt": "六段式视频提示词",
+                "refs": [{"id": "img_vid000001", "kind": "image", "asset": "C02"}],
+                "first_frame_iid": "img_frame0001",
+                "tail_selected": True,
+            },
+        },
+    }
+    r = client.put("/api/v1/draft", json=payload)
+    assert r.status_code == 200
+    draft = client.get("/api/v1/draft").json()["draft"]
+    assert draft["mode"] == "image"
+    assert draft["prompt"] == "图片提示词"
+    assert draft["modes"]["image"]["prompt"] == "图片提示词"
+    assert draft["modes"]["video"]["prompt"] == "六段式视频提示词"
+    assert draft["modes"]["video"]["first_frame_iid"] == "img_frame0001"
+    assert draft["modes"]["video"]["tail_selected"] is True
+    assert draft["modes"]["video"]["refs"][0]["asset"] == "C02"
+    assert draft["modes"]["video"]["refs"][0]["hasFile"] is False
+    # 旧版只更新顶层字段时，模式快照保持不动
+    r = client.patch("/api/v1/draft", json={"prompt": "只改顶层"})
+    assert r.status_code == 200
+    draft = client.get("/api/v1/draft").json()["draft"]
+    assert draft["prompt"] == "只改顶层"
+    assert draft["modes"]["video"]["prompt"] == "六段式视频提示词"
+
+
 def test_jobs_list_get_cancel_merged(api_env, client):
     from studio.runtime.scheduler import SCHEDULER
     started = threading.Event()
