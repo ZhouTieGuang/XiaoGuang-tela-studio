@@ -36,10 +36,10 @@ description: 当用户需要把选题、故事梗概、剧本、口播稿、产�
 4. **按 Tela 网格定帧数**：24fps，`17k + 5` 帧网格：5、22、39、56、73、90、107、124、141、158、175、192；向上取整；单镜上限 **192 帧 = 8.0s**。超 8s 拆镜，不要超限。校验脚本可通过 `frames` 字段自动检查。
 5. **确定每镜 refs 顺序**：逐镜写 `<Picture 1>`…`<Picture N>` 列表；**一个 `<Picture N>` 只放一张独立资产图**，禁止“赵云与白马”“远处包围圈、弓箭手与长矛兵”等多物合图。通常 `<Picture 1>` 是场景，后续为角色/道具。复用的场景/角色在 refs 里标注“复用”。
 6. **写六段式 H3 提示词**：严格按 `subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music` 输出，完整规则见 `references/h3-prompt-spec.md`。
-7. **补连续性**：下一镜如果承接上一镜，不能只写“承接”。要同步调整：出场人物位置与朝向、手持道具与服饰状态、场景残留物、光线/烟尘、身体动作起始状态，让上镜结束状态 = 下镜开头状态。同场相邻镜且开头直接延续上一镜结束瞬间时，可在 refs 最后加一个 `prev_tail` 硬首帧槽（`TAIL_SHxx 上一镜结束帧`，Tela Studio 会自动抽取上一镜成片最后一帧作为 `--first-frame` 第 0 帧）；项目稿保留该槽、不替换 `<Picture 1>` 场景槽，发送稿会移除尾帧的 `<Picture K>`/`<Subject N>` 引用，summary 用 `[keyframe completion + reference generation]` 开头，规则见 `references/h3-prompt-spec.md` 第 7 节。
+7. **补连续性**：下一镜如果承接上一镜，不能只写“承接”。要同步调整：出场人物位置与朝向、手持道具与服饰状态、场景残留物、光线/烟尘、身体动作起始状态，让上镜结束状态 = 下镜开头状态。同场相邻镜且开头直接延续上一镜结束瞬间时，可在 refs 最后加一个 `prev_tail` 硬首帧槽（`TAIL_SHxx 上一镜结束帧`，XiaoGuang 会自动抽取上一镜成片最后一帧作为 `--first-frame` 第 0 帧）；项目稿保留该槽、不替换 `<Picture 1>` 场景槽，发送稿会移除尾帧的 `<Picture K>`/`<Subject N>` 引用，summary 用 `[keyframe completion + reference generation]` 开头，规则见 `references/h3-prompt-spec.md` 第 7 节。
 8. **写资产库与出图提示词**：每个入槽资产都要有对应条目；已有参考图明确标“沿用现图”，不要擅自重写提示词导致换脸换形；需出图的资产给出可直接复制的提示词与负面词。资产库单独成文档，包含资产总表、通用规范、人物 C / 道具 P / 场景 SC 提示词和出图顺序建议。风格有冲突时在复核结论里明确标注。
 9. **分镜单独成文档**：分镜文档包含版本说明与传图规则、资产编号速查、Tela 参数口径、场镜总览、分镜正文（每镜 fields + 六段式 prompt）、分镜–资产双向对照表、逐镜核对与风险提示。两份文档用同一套 `C/P/SC` 编号和文件名互相引用。
-10. **如用户明确要求生图**：按 `references/tela-image-generation.md` 调用 Tela 自带图片模型（Ideogram 4.6），默认在 Tela Studio 图片模式或本地 `tela serve` 的 `/v1/images/generations`；不要把 `image_gen` 等外部工具作为默认生图路径。
+10. **如用户明确要求生图**：按 `references/tela-image-generation.md` 调用 Tela 自带图片模型（Ideogram 4.6），默认在 XiaoGuang 图片模式或本地 `tela serve` 的 `/v1/images/generations`；不要把 `image_gen` 等外部工具作为默认生图路径。
 11. **跑校验与自检**：运行 `scripts/validate_storyboard.py <分镜文档.md>`，再按 `references/review-checklist.md` 逐项核对。确认无错误后交付两份主文档，不把中间脚本/草稿当作交付物。
 
 ## 硬规则

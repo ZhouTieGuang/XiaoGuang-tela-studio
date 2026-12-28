@@ -125,7 +125,7 @@ non_diegetic_music: N/A
 - retention_analysis：`<Subject 3> (贯穿 [Shot 1]): 首帧承接上一镜尾帧的构图、景别、站位与朝向 from <Picture 4>.`
 - summary：以 `[keyframe completion + reference generation]` 开头；`detailed_description` 的【开头状态】只写画面内人物所在区域与人数（静态朝向/姿态/景别以首帧为准），需要指代开场画面时写“本镜硬首帧/首帧”，不要把尾帧槽写成 `<Subject N>`/`<Picture N>` 或当作新增人物，也不要自行编写【首帧约束】（系统预填/发送时补充）。
 - 发送稿会移除尾帧的 `<Subject N>`/`<Picture K>` 行与引用，把首帧约束写为“第 0 帧与本镜硬首帧完全一致”，并将 summary 前缀升级为 `[keyframe completion + reference generation]`。
-- Tela Studio 预填时会自动抽取上一镜成片视频的最后一帧作为硬首帧；若上一镜尚未绑定成片，会提示缺失。
+- XiaoGuang 预填时会自动抽取上一镜成片视频的最后一帧作为硬首帧；若上一镜尚未绑定成片，会提示缺失。
 
 ## 8. 完整示例骨架（仅结构示范）
 

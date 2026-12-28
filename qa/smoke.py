@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Tela Studio 隔离冒烟（P5）：临时 STUDIO_ROOT 真起一个服务进程，走主题 → 分镜主链路。
+"""XiaoGuang 隔离冒烟（P5）：临时 STUDIO_ROOT 真起一个服务进程，走主题 → 分镜主链路。
 
 覆盖：启动/静态页/健康检查/兼容层 404 → Mock LLM 大纲 → 分场剧本 → 分镜 →
 资产/视频/批量/合成接口的可达性与错误包络 → 旧 JSON 状态未产生。
@@ -127,7 +127,7 @@ def main() -> int:
         for _ in range(80):
             try:
                 code, data, _ = _call("GET", "/api/v1/health", timeout=4)
-                if code == 200 and isinstance(data, dict) and data.get("app") == "tela-studio":
+                if code == 200 and isinstance(data, dict) and data.get("app") == "xiaoguang":
                     ready = True
                     break
             except Exception:

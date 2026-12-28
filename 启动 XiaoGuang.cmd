@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Tela Studio
+title XiaoGuang
 cd /d "%~dp0"
 
 set "PYEXE=%~dp0.venv\Scripts\python.exe"

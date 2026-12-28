@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 
-APP_ID = "tela-studio"
+APP_ID = "xiaoguang"
 
 # Tela 一键升级：仅在用户确认后才会下载/替换；下载/备份放 paths.downloads，zip 直接解压进 paths.engine
 TELA_REPO = (os.environ.get("TELA_STUDIO_REPO") or "sfumato-ai/tela").strip()

@@ -30,7 +30,7 @@ onMounted(async () => {
       <TopBar />
       <main class="content">
         <div v-if="bootError" class="boot-error">{{ bootError }}</div>
-        <div v-else-if="!app.booted" class="empty">正在连接 Tela Studio…</div>
+        <div v-else-if="!app.booted" class="empty">正在连接 XiaoGuang…</div>
         <router-view v-else />
       </main>
     </div>

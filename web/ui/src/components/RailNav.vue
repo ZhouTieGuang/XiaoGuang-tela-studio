@@ -36,7 +36,7 @@ const isOn = (to: string) => route.path === to || route.path.startsWith(to + '/'
 
 <template>
   <aside class="rail" aria-label="主导航">
-    <button class="rail-logo" title="项目库" aria-label="项目库" @click="router.push('/projects')">T</button>
+    <button class="rail-logo" title="项目库" aria-label="项目库" @click="router.push('/projects')">X</button>
     <button v-for="it in steps" :key="it.to" class="rail-btn" :class="{ on: isOn(it.to) }"
             :title="it.title" @click="router.push(it.to)">
       <span class="rail-ico">

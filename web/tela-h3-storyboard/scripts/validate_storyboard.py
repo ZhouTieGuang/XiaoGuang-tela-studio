@@ -2,7 +2,7 @@
 """Validate a Tela / MiniMax H3 structured storyboard markdown document.
 
 Thin CLI wrapper: the validation logic lives in
-``studio.domain.storyboard.validate`` (pure function, also used in-process by Tela Studio).
+``studio.domain.storyboard.validate`` (pure function, also used in-process by XiaoGuang).
 
 Usage:
     python validate_storyboard.py <path-to-storyboard.md>

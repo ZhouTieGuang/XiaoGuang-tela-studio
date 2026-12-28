@@ -19,7 +19,7 @@ const router = createRouter({
 
 router.afterEach((to) => {
   const t = (to.meta && (to.meta.title as string)) || ''
-  document.title = t ? `Tela Studio · ${t}` : 'Tela Studio'
+  document.title = t ? `XiaoGuang · ${t}` : 'XiaoGuang'
 })
 
 export default router

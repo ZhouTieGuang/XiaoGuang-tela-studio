@@ -20,7 +20,7 @@ def build_spec() -> dict:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="导出 Tela Studio OpenAPI JSON")
+    ap = argparse.ArgumentParser(description="导出 XiaoGuang OpenAPI JSON")
     ap.add_argument("--out", default="", help="输出文件路径（默认打印到 stdout）")
     ap.add_argument("--pretty", action="store_true", help="缩进输出（默认已缩进）")
     args = ap.parse_args(argv)

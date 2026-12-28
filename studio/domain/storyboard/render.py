@@ -5,7 +5,7 @@ from .templates import ASSET_GENERIC_RULES
 
 def render_storyboard_md(proj, only_scene=None):
     lines = ["# %s 分镜提示词 V3" % (proj.get("title") or "未命名"), ""]
-    lines.append("> 由 Tela Studio 创作间生成 · tela-h3-storyboard 规范 · 每镜 = 一次 H3 Ref2VA 独立生成")
+    lines.append("> 由 XiaoGuang 创作间生成 · tela-h3-storyboard 规范 · 每镜 = 一次 H3 Ref2VA 独立生成")
     lines.append("")
     scenes = proj.get("scenes") if isinstance(proj.get("scenes"), list) else None
     total = 0

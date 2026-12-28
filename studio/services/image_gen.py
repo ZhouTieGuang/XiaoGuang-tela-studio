@@ -321,7 +321,7 @@ def tela_image_generate(cfg: dict, tela_url: str, prompt: str, size: str = "1024
         msg_txt = msg or raw[:200].decode("utf-8", "replace")
         hint = ""
         if "no such file or directory" in str(msg_txt).lower():
-            hint = "（LoRA 等模型文件未找到；请用「启动 Tela Studio.cmd」重启服务，会自动把 --lora 文件名解析成模型库绝对路径）"
+            hint = "（LoRA 等模型文件未找到；请用「启动 XiaoGuang.cmd」重启服务，会自动把 --lora 文件名解析成模型库绝对路径）"
         raise RuntimeError("Tela 生图失败 HTTP %d：%s%s" % (status, msg_txt, hint))
     try:
         res = json.loads(raw.decode("utf-8", "replace")) or {}

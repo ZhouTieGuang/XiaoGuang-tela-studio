@@ -26,7 +26,7 @@ def test_openapi_export_lists_v1_paths(client):
     for want in ("/api/v1/health", "/api/v1/projects", "/api/v1/projects/{pid}/story",
                  "/api/v1/jobs", "/api/v1/events", "/api/v1/draft", "/api/v1/projects/{pid}/compose"):
         assert want in paths, want
-    assert spec.get("info", {}).get("title") == "Tela Studio API"
+    assert spec.get("info", {}).get("title") == "XiaoGuang API"
 
 
 def test_system_endpoints_and_error_envelope(client):

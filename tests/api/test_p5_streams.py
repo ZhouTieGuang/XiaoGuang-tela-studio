@@ -88,7 +88,7 @@ def test_legacy_compat_routes_gone_and_old_json_not_created(api_env, client):
     r = client.get("/__studio/jobs")
     assert r.status_code == 404
     r = client.get("/api/v1/health")
-    assert r.status_code == 200 and r.json().get("app") == "tela-studio"
+    assert r.status_code == 200 and r.json().get("app") == "xiaoguang"
 
     r = client.post("/api/v1/projects", json={"name": "旧JSON检查"})
     pid = r.json()["active"]

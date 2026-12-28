@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Tela Studio API",
+    "title": "XiaoGuang API",
     "version": "1.0.0"
   },
   "paths": {
@@ -478,6 +478,25 @@
         ],
         "summary": "Get Checkpoints",
         "operationId": "get_checkpoints_api_v1_checkpoints_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/model-assets": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Get Model Assets",
+        "operationId": "get_model_assets_api_v1_model_assets_get",
         "responses": {
           "200": {
             "description": "Successful Response",

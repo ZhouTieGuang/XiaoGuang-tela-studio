@@ -66,7 +66,7 @@ def create_app(*, config: dict | None = None, extra_hosts=None) -> FastAPI:
         install_proactor_reset_filter(asyncio.get_running_loop())
         yield
 
-    app = FastAPI(title="Tela Studio API", version="1.0.0", openapi_url=API_PREFIX + "/openapi.json",
+    app = FastAPI(title="XiaoGuang API", version="1.0.0", openapi_url=API_PREFIX + "/openapi.json",
                   docs_url=API_PREFIX + "/docs", redoc_url=None, lifespan=_lifespan)
     if isinstance(config, dict):
         context.set_config(config)

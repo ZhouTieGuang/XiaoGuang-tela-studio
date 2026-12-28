@@ -68,7 +68,7 @@ def _backup_db(db_path: Path, backup_dir: Path) -> Path | None:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="迁移旧版 Tela Studio 数据到新工作区")
+    ap = argparse.ArgumentParser(description="迁移旧版 XiaoGuang 数据到新工作区")
     ap.add_argument("--legacy-home", default=str(Path.home() / ".tela-studio"))
     ap.add_argument("--legacy-output", default=str(ROOT / "output"))
     ap.add_argument("--dry-run", action="store_true", help="只统计，不写任何文件/数据库")

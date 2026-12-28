@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Tela Studio 启动入口：``python -m studio``（统一控制台编码后交给 studio.main.main）。"""
+"""XiaoGuang 启动入口：``python -m studio``（统一控制台编码后交给 studio.main.main）。"""
 import sys
 
 

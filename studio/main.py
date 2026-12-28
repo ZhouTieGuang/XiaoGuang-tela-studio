@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Tela Studio 启动入口（P5：原 legacy.py 的 main/启动逻辑迁到这里）。
+"""XiaoGuang 启动入口（P5：原 legacy.py 的 main/启动逻辑迁到这里）。
 
 启动流程：
   1. 加载配置、按相对项目根初始化目录与 SQLite；
@@ -106,7 +106,7 @@ def already_running(port) -> bool:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Tela Studio 控制台")
+    parser = argparse.ArgumentParser(description="XiaoGuang 控制台")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8770)
     parser.add_argument("--tela", default=None, help="tela serve 地址，默认取配置里的 listen")
@@ -125,7 +125,7 @@ def main():
     # 单实例：已经有一份在跑就只开浏览器
     if already_running(args.port):
         url = "http://127.0.0.1:%d/" % args.port
-        log("  已有一个 Tela Studio 在运行：%s" % url)
+        log("  已有一个 XiaoGuang 在运行：%s" % url)
         if not args.no_open:
             webbrowser.open(url)
         return
@@ -160,7 +160,7 @@ def main():
     url = "http://%s:%d/" % ("127.0.0.1" if args.host in ("0.0.0.0", "") else args.host, port)
 
     log("")
-    log("  Tela Studio")
+    log("  XiaoGuang")
     log("  " + "-" * 46)
     log("  页面      %s" % url)
     log("  API       %sapi/v1/  (docs: %sapi/v1/docs)" % (url, url))

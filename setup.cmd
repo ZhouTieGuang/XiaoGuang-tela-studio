@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title Tela Studio setup
+title XiaoGuang setup
 
 set "PY="
 where py >nul 2>nul
@@ -42,6 +42,6 @@ if errorlevel 1 (
 )
 
 echo.
-echo   Setup done. Run the launcher in this folder to start Tela Studio.
+echo   Setup done. Run the launcher in this folder to start XiaoGuang.
 echo.
 pause

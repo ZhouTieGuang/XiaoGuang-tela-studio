@@ -56,7 +56,7 @@ class UpdateError(Exception):
 def _http_get_bytes(url: str, timeout: float = 30.0, max_bytes: int = 4 * 1024 * 1024) -> bytes:
     import urllib.request
     import urllib.error
-    headers = {"User-Agent": "TelaStudio/2.0", "Accept": "application/vnd.github+json"}
+    headers = {"User-Agent": "XiaoGuang/2.0", "Accept": "application/vnd.github+json"}
     token = (os.environ.get("GITHUB_TOKEN") or "").strip()
     if token and "api.github.com" in url:
         headers["Authorization"] = "Bearer " + token
@@ -461,7 +461,7 @@ def _download_update_file(url: str, dest: str, on_progress=None, expected_size: 
             if on_progress:
                 on_progress(have, expected)
             return have, expected, resumed_any
-        headers = {"User-Agent": "TelaStudio/2.0", "Accept": "application/octet-stream",
+        headers = {"User-Agent": "XiaoGuang/2.0", "Accept": "application/octet-stream",
                    "Accept-Encoding": "identity"}
         if have > 0:
             headers["Range"] = "bytes=%d-" % have

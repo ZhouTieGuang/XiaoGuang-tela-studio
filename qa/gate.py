@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Tela Studio 单一质量门（P5）：一行命令跑完静态检查 → 前端 → 契约漂移 → 分层测试。
+"""XiaoGuang 单一质量门（P5）：一行命令跑完静态检查 → 前端 → 契约漂移 → 分层测试。
 
 用法：
     python qa/gate.py                # 全量：编译 → 前端 typecheck/build → OpenAPI/TS 漂移 → fast + integration
@@ -97,7 +97,7 @@ def _check_ts_drift() -> None:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Tela Studio 质量门")
+    ap = argparse.ArgumentParser(description="XiaoGuang 质量门")
     ap.add_argument("--fast-only", action="store_true", help="只跑编译 + pytest fast")
     ap.add_argument("--skip-frontend", action="store_true", help="跳过 npm typecheck/build")
     args = ap.parse_args(argv)

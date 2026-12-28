@@ -1,4 +1,4 @@
-# Tela Studio
+# XiaoGuang
 
 **本地单机 AI 动态漫 / AI 短剧创作台**：把「故事大纲 → 分场剧本 → 资产卡与出图 → 结构化分镜 → 视频/图片生成 → 成片合成与字幕 → 归档回填」整条链路放进一个本地 Web 界面。
 
@@ -104,7 +104,7 @@
 
 1. 安装 Python 3.10+（安装时勾选 **Add python.exe to PATH**）。
 2. 双击项目根目录的 **`setup.cmd`**：自动创建 `.venv` 并安装 `requirements.txt` 依赖。
-3. 双击 **`启动 Tela Studio.cmd`**：等价于 `.venv\Scripts\python.exe -m studio`。
+3. 双击 **`启动 XiaoGuang.cmd`**：等价于 `.venv\Scripts\python.exe -m studio`。
 4. 浏览器自动打开 `http://127.0.0.1:8770/`。
 
 首次启动会自动完成：
@@ -415,7 +415,7 @@ Tela/
 ├─ tests/                        # pytest：api / data / domain / runtime
 ├─ qa/                           # gate.py（单一质量门）、smoke.py（隔离冒烟）
 ├─ docs/                         # 架构设计方案、OpenAPI 契约（openapi.json）、示例提示词文档
-├─ setup.cmd / 启动 Tela Studio.cmd
+├─ setup.cmd / 启动 XiaoGuang.cmd
 ├─ requirements.txt / requirements-dev.txt
 └─ pytest.ini
 ```
@@ -577,7 +577,7 @@ Tela/
 | --- | --- | --- |
 | GET / PUT / PATCH | `/draft`，`/draft/files/{fid}` | 片场草稿读写与参考文件存取 |
 | POST | `/translate/preview` | 生成英文发送稿预览 |
-| GET | `/health` | 健康检查（含 `app: "tela-studio"`） |
+| GET | `/health` | 健康检查（含 `app: "xiaoguang"`） |
 | GET | `/runtime`，POST `/runtime/start`、`/stop`、`/restart`、`/switch-model` | 运行时状态 / 启动 / 停止 / 重启 / 切换视频·图片模型 |
 | GET / POST | `/runtime/update` | 检查 Tela 引擎安装 / 升级状态 / 开始安装升级 |
 | GET | `/runtime/logs`、`/runtime/open-dir` | 运行日志 / 打开归档目录 |

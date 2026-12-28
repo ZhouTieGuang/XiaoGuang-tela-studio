@@ -1,4 +1,4 @@
-# Tela Studio 依赖（锁大版本；setup.cmd 会建 .venv 并安装）
+# XiaoGuang 依赖（锁大版本；setup.cmd 会建 .venv 并安装）
 # P0 阶段控制台本体只用标准库；以下为后续 FastAPI 版 API / 调度器准备的依赖，先装好
 fastapi>=0.115,<1.0
 uvicorn>=0.30,<1.0
