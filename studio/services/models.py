@@ -6,41 +6,115 @@
 from __future__ import annotations
 
 import os
+import shlex
 
 from ..core import paths as _paths
 from ..core.constants import IMAGE_STACK, IMAGE_HF_REPO, VIDEO_H3_STACK, MODEL_HF_FILES
 
 
+def extra_arg_value(extras: str, flag: str) -> str:
+    """从 extra_args 字符串中取某个 flag 的值（支持 `--flag v` 与 `--flag=v`）。"""
+    raw = str(extras or "").strip()
+    if not raw:
+        return ""
+    try:
+        tokens = shlex.split(raw, posix=False)
+    except ValueError:
+        tokens = raw.split()
+    for i, tok in enumerate(tokens):
+        bare = tok.strip().strip('"').strip("'")
+        if bare == flag and i + 1 < len(tokens):
+            return tokens[i + 1].strip().strip('"').strip("'")
+        if bare.startswith(flag + "="):
+            return bare.split("=", 1)[1].strip().strip('"').strip("'")
+    return ""
+
+
+def find_model_file(cfg: dict, subdir: str, name: str):
+    """在模型根的指定子目录里查找单个文件；name 可为目标文件名或绝对路径。"""
+    name = str(name or "").strip()
+    if not name:
+        return None
+    candidates = []
+    if os.path.isabs(name):
+        candidates.append(name)
+    else:
+        for root in model_roots(cfg):
+            candidates.append(os.path.join(root, subdir, name))
+    for p in candidates:
+        if os.path.isfile(p):
+            try:
+                size = os.path.getsize(p)
+            except OSError:
+                size = 0
+            return {"name": os.path.basename(p), "path": p, "dir": os.path.dirname(p), "bytes": size}
+    return None
+
+
+def _display_name(name: str) -> str:
+    return os.path.basename(name) if os.path.isabs(name) else name
+
+
 def find_stack_file(cfg: dict, item: dict):
-    for root in model_roots(cfg):
-        d = os.path.join(root, item["subdir"])
-        for n in item["names"]:
-            p = os.path.join(d, n)
-            if os.path.isfile(p):
-                try:
-                    size = os.path.getsize(p)
-                except OSError:
-                    size = 0
-                return {"name": n, "path": p, "dir": d, "bytes": size}
+    names = item.get("names") or ([item["want"]] if item.get("want") else [])
+    for n in names:
+        hit = find_model_file(cfg, item["subdir"], n)
+        if hit:
+            return hit
     return None
 
 
 def image_stack_status(cfg: dict) -> dict:
-    """Ideogram 4.6 所需权重是否齐全（DiT + Qwen3-VL-8B 文本编码器 + Flux.2 VAE）"""
+    """Ideogram 4.6 所需权重是否齐全（DiT + Qwen3-VL-8B 文本编码器 + Flux.2 VAE）。
+
+    设置页里显式选了主模型 / 文本编码器 / VAE 时，按所选文件检查；没选时沿用官方默认文件。
+    """
     roots = model_roots(cfg)
     base = roots[0] if roots else os.path.join(os.path.expanduser("~"), ".tela", "models")
+    im = ((cfg or {}).get("models") or {}).get("image") or {}
+    configured_ck = str(im.get("checkpoint") or "").strip()
+    extras = str(im.get("extra_args") or "")
+    explicit = {
+        "dit": configured_ck,
+        "text": extra_arg_value(extras, "--text-encoder"),
+        "vae": extra_arg_value(extras, "--vae") or extra_arg_value(extras, "--image-vae"),
+    }
     stack, missing, found = [], [], {}
     for item in IMAGE_STACK:
-        hit = find_stack_file(cfg, item)
+        key = item["key"]
+        subdir = item["subdir"]
+        exp = explicit.get(key) or ""
+        if exp:
+            hit = find_model_file(cfg, subdir, exp)
+            display = _display_name(exp)
+            want = display
+            size_label = ""
+            target = exp if os.path.isabs(exp) else os.path.join(base, subdir, display)
+            is_default = False
+        else:
+            hit = find_stack_file(cfg, item)
+            want = hit["name"] if hit else item["want"]
+            display = want
+            size_label = item.get("size", "")
+            target = os.path.join(base, subdir, want)
+            is_default = True
+        ok = bool(hit)
+        hf_url = ""
+        if not ok and is_default:
+            hf_url = "https://huggingface.co/%s/blob/main/%s/%s" % (IMAGE_HF_REPO, subdir, want)
+        elif not ok:
+            _, _, hf_url, _ = _hf_info_for_file(want, subdir, base)
         stack.append({
-            "key": item["key"], "role": item["role"], "subdir": item["subdir"],
-            "want": item["want"], "size": item["size"], "ok": bool(hit),
-            "name": hit["name"] if hit else "",
-            "path": hit["path"] if hit else os.path.join(base, item["subdir"], item["want"]),
+            "key": key, "role": item["role"], "subdir": subdir,
+            "want": want, "size": size_label or (item.get("size", "") if ok and is_default else ""),
+            "ok": ok, "name": hit["name"] if hit else "",
+            "path": hit["path"] if hit else target,
             "bytes": hit["bytes"] if hit else 0,
+            "target": target, "hf_url": hf_url,
+            "custom": not is_default,
         })
         if hit:
-            found[item["key"]] = hit["name"]
+            found[key] = hit["name"]
         else:
             missing.append(stack[-1])
     tok = ""
@@ -52,16 +126,17 @@ def image_stack_status(cfg: dict) -> dict:
                 tok = cand
                 break
     need = []
-    for item in IMAGE_STACK:
-        if item["key"] in found:
-            continue
-        need.append(item["subdir"] + "/" + item["want"])
+    for x in missing:
+        if not x.get("custom"):
+            need.append(x["subdir"] + "/" + x["want"])
     cmd = ""
     if need:
         cmd = 'huggingface-cli download %s %s --local-dir "%s"' % (IMAGE_HF_REPO, " ".join(need), base)
+    dit_name = found.get("dit") or configured_ck or ""
     return {
         "ready": not missing,
-        "checkpoint": found.get("dit") or "",
+        "configured": configured_ck,
+        "checkpoint": dit_name,
         "stack": stack,
         "missing": missing,
         "tokenizer": tok,
@@ -84,51 +159,86 @@ def _hf_info_for_file(name: str, subdir: str, root: str):
 
 
 def video_stack_status(cfg: dict) -> dict:
-    """当前视频模型是否齐全：检查 checkpoint；H3 还检查文本编码器、视频 VAE、音频 VAE。"""
+    """当前视频模型是否齐全：检查 checkpoint；H3 还检查文本编码器、视频 VAE、音频 VAE。
+
+    支持在 extra_args 里显式指定 --text-encoder / --video-vae / --audio-vae（设置页下拉选择），
+    未指定时按 Tela 默认文件名查找。
+    """
     roots = model_roots(cfg)
     base = roots[0] if roots else os.path.join(os.path.expanduser("~"), ".tela", "models")
     vm = ((cfg or {}).get("models") or {}).get("video") or {}
     configured = str(vm.get("checkpoint") or cfg.get("checkpoint") or "").strip()
+    extras = str(vm.get("extra_args") or cfg.get("extra_args") or "")
     stack, missing = [], []
+
+    def add_item(key, role, subdir, explicit_name="", names=None, want_default="", size="",
+                 required=True):
+        names = names or []
+        exp = str(explicit_name or "").strip()
+        if exp:
+            hit = find_model_file(cfg, subdir, exp)
+            want = _display_name(exp)
+            target = exp if os.path.isabs(exp) else os.path.join(base, subdir, want)
+            custom = True
+        else:
+            hit = None
+            want = ""
+            for n in names:
+                hit = find_model_file(cfg, subdir, n)
+                if hit:
+                    want = hit["name"]
+                    break
+            if not want:
+                want = want_default or (names[0] if names else "")
+            target = os.path.join(base, subdir, want)
+            custom = False
+        if hit and exp:
+            want = hit["name"]
+        repo, repo_file, url = "", "", ""
+        if not hit:
+            repo, repo_file, url, _ = _hf_info_for_file(want, subdir, base)
+        item = {
+            "key": key, "role": role, "subdir": subdir,
+            "want": want, "size": size, "ok": bool(hit), "name": hit["name"] if hit else "",
+            "path": hit["path"] if hit else target, "bytes": hit["bytes"] if hit else 0,
+            "target": target, "repo": repo, "repo_file": repo_file, "hf_url": url,
+            "custom": custom,
+        }
+        stack.append(item)
+        if not hit and required:
+            missing.append(item)
+        return item
+
     if not configured:
         item = {
             "key": "dit", "role": "DiT 主模型", "subdir": "diffusion_models",
             "want": "", "size": "", "ok": False, "name": "", "path": "",
             "bytes": 0, "target": os.path.join(base, "diffusion_models"),
-            "repo": "", "repo_file": "", "hf_url": "",
+            "repo": "", "repo_file": "", "hf_url": "", "custom": False,
         }
         stack.append(item)
         missing.append(item)
     else:
-        dit_item = {
-            "key": "dit", "role": "DiT 主模型", "subdir": "diffusion_models",
-            "names": [configured], "want": configured, "size": "",
-        }
-        hit = find_stack_file(cfg, dit_item)
-        repo, repo_file, url, target = _hf_info_for_file(configured, "diffusion_models", base)
-        item = {
-            "key": "dit", "role": "DiT 主模型", "subdir": "diffusion_models",
-            "want": configured, "size": "", "ok": bool(hit), "name": hit["name"] if hit else "",
-            "path": hit["path"] if hit else target, "bytes": hit["bytes"] if hit else 0,
-            "target": target, "repo": repo, "repo_file": repo_file, "hf_url": url,
-        }
-        stack.append(item)
-        if not hit:
-            missing.append(item)
+        add_item("dit", "DiT 主模型", "diffusion_models", explicit_name=configured)
         low = configured.lower()
         if "h3" in low or "minimax" in low:
+            exp_text = extra_arg_value(extras, "--text-encoder")
+            exp_vv = extra_arg_value(extras, "--video-vae")
+            exp_vvd = extra_arg_value(extras, "--video-vae-decode")
+            exp_audio = extra_arg_value(extras, "--audio-vae")
             for it in VIDEO_H3_STACK:
-                hit2 = find_stack_file(cfg, it)
-                repo2, repo_file2, url2, target2 = _hf_info_for_file(it["want"], it["subdir"], base)
-                stack.append({
-                    "key": it["key"], "role": it["role"], "subdir": it["subdir"],
-                    "want": it["want"], "size": it["size"], "ok": bool(hit2),
-                    "name": hit2["name"] if hit2 else "", "path": hit2["path"] if hit2 else target2,
-                    "bytes": hit2["bytes"] if hit2 else 0, "target": target2,
-                    "repo": repo2, "repo_file": repo_file2, "hf_url": url2,
-                })
-                if not hit2:
-                    missing.append(stack[-1])
+                if it["key"] == "text":
+                    add_item("text", it["role"], it["subdir"], explicit_name=exp_text,
+                             names=it["names"], want_default=it["want"], size=it["size"])
+                elif it["key"] == "video_vae":
+                    add_item("video_vae", it["role"], it["subdir"], explicit_name=(exp_vv or exp_vvd),
+                             names=it["names"], want_default=it["want"], size=it["size"])
+                    if exp_vv and exp_vvd and _display_name(exp_vv) != _display_name(exp_vvd):
+                        add_item("video_vae_decode", "视频 VAE 解码器", it["subdir"],
+                                 explicit_name=exp_vvd, size=it["size"])
+                elif it["key"] == "audio_vae":
+                    add_item("audio_vae", it["role"], it["subdir"], explicit_name=exp_audio,
+                             names=it["names"], want_default=it["want"], size=it["size"])
     ready = bool(configured) and not missing
     err = ""
     if not configured:
@@ -269,7 +379,41 @@ def list_loras(cfg: dict):
                 except OSError:
                     size = 0
                 rl = rel.lower()
-                kind = "video" if any(k in rl for k in ("h3", "anyflow2", "minimax", "pika")) else "other"
+                if any(k in rl for k in ("h3", "anyflow", "minimax", "pika")):
+                    kind = "video"
+                elif any(k in rl for k in ("ideogram", "z_image", "z-image", "flux-2", "flux2", "qwen-image")):
+                    kind = "image"
+                else:
+                    kind = "other"
                 items.append({"name": rel, "bytes": size, "kind": kind})
-    items.sort(key=lambda x: (x["kind"] != "video", -x["bytes"], x["name"]))
+    items.sort(key=lambda x: ({"video": 0, "image": 1}.get(x["kind"], 2), -x["bytes"], x["name"]))
     return items
+
+
+def list_model_assets(cfg: dict):
+    """扫描模型根目录 text_encoders/ 与 vae/ 下的权重文件，供设置页下拉选择。"""
+    out = {"text_encoders": [], "vae": []}
+    specs = {"text_encoders": (".safetensors", ".gguf"), "vae": (".safetensors",)}
+    for subdir, exts in specs.items():
+        items, seen = [], set()
+        for root in model_roots(cfg):
+            d = os.path.join(root, subdir)
+            if not os.path.isdir(d):
+                continue
+            for dirpath, _dirnames, filenames in os.walk(d):
+                for name in filenames:
+                    if not name.lower().endswith(exts):
+                        continue
+                    path = os.path.join(dirpath, name)
+                    rel = os.path.relpath(path, d).replace("\\", "/")
+                    if rel in seen:
+                        continue
+                    seen.add(rel)
+                    try:
+                        size = os.path.getsize(path)
+                    except OSError:
+                        size = 0
+                    items.append({"name": rel, "bytes": size})
+        items.sort(key=lambda x: (-x["bytes"], x["name"]))
+        out[subdir] = items
+    return out

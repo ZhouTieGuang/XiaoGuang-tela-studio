@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useWorkbenchStore } from '@/stores/workbench'
-import { getRuntimeLogs, getSettings, patchSettings, comfyStatus as apiComfyStatus, getCheckpoints, getLoras, getModels } from '@/api'
+import { getRuntimeLogs, getSettings, patchSettings, comfyStatus as apiComfyStatus, getCheckpoints, getLoras, getModels, getModelAssets } from '@/api'
 import { toast } from '@/toast'
 import Icon from '@/components/Icon.vue'
 import HelpTip from '@/components/HelpTip.vue'
@@ -12,6 +12,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import {
   parseVideoArgs, composeVideoArgs, parseImageArgs, composeImageArgs,
   splitArgTokens, joinArgTokens, fmtBytes,
+  inferVideoDit, inferImageDit, inferImageText,
   type VideoArgs, type ImageArgs,
 } from '@/utils/settingsArgs'
 
@@ -134,12 +135,68 @@ const resolvedPaths = ref<Record<string, string>>({})
 const configPath = ref('')
 const ckpts = ref<string[]>([])
 const loras = ref<any[]>([])
+const modelAssets = reactive({
+  text_encoders: [] as { name: string; bytes: number }[],
+  vae: [] as { name: string; bytes: number }[],
+})
 const modelInfo = ref<any>(null)
 const modelLoading = ref(false)
 const videoMissingFiles = computed<any[]>(() => {
   const missing = modelInfo.value && modelInfo.value.video && modelInfo.value.video.missing
   return Array.isArray(missing) ? missing.filter((x: any) => x && x.want) : []
 })
+const imageMissingFiles = computed<any[]>(() => {
+  const missing = modelInfo.value && modelInfo.value.image && modelInfo.value.image.missing
+  return Array.isArray(missing) ? missing.filter((x: any) => x && x.want) : []
+})
+
+function withCurrentAsset(list: { name: string; bytes: number }[], cur: string) {
+  const out = list.slice()
+  if (cur && !out.some(x => x.name === cur)) out.unshift({ name: cur, bytes: 0 })
+  return out
+}
+function assetOptionLabel(x: { name: string; bytes: number }) {
+  return x.name + (x.bytes ? ' · ' + fmtBytes(x.bytes) : ' · 未找到文件')
+}
+const imageTextEncoderOptions = computed(() => {
+  const arr = modelAssets.text_encoders.filter(x => {
+    const n = x.name.toLowerCase()
+    return n.includes('qwen3vl_8b') && !n.includes('lmhead4bit')
+  })
+  return withCurrentAsset(arr, imageArgs.textEncoder)
+})
+const videoTextEncoderOptions = computed(() => {
+  const arr = modelAssets.text_encoders.filter(x => {
+    const n = x.name.toLowerCase()
+    return n.includes('qwen3vl_32b') && (n.includes('h3') || n.includes('minimax'))
+  })
+  return withCurrentAsset(arr, videoArgs.textEncoder)
+})
+const imageVaeOptions = computed(() => {
+  const arr = modelAssets.vae.filter(x => x.name.toLowerCase().startsWith('flux2'))
+  return withCurrentAsset(arr, imageArgs.vae)
+})
+const videoVaeOptions = computed(() => {
+  const arr = modelAssets.vae.filter(x => x.name.toLowerCase().includes('minimax_h3_video_vae'))
+  return withCurrentAsset(arr, videoArgs.videoVae)
+})
+const videoAudioVaeOptions = computed(() => {
+  const arr = modelAssets.vae.filter(x => x.name.toLowerCase().includes('minimax_h3_audio_vae'))
+  return withCurrentAsset(arr, videoArgs.audioVae)
+})
+const imageDefaultTextEncoder = computed(() => {
+  const st = modelInfo.value && modelInfo.value.image && (modelInfo.value.image.stack || []).find((x: any) => x.key === 'text')
+  if (st && st.want) return st.want
+  const hit = modelAssets.text_encoders.find(x => x.name === 'qwen3vl_8b_int8_convrot.safetensors')
+  return hit ? hit.name : ''
+})
+function defaultStackWant(mode: 'video' | 'image', key: string) {
+  const st = modelInfo.value && modelInfo.value[mode] && (modelInfo.value[mode].stack || []).find((x: any) => x.key === key)
+  return (st && st.want) || ''
+}
+const videoDefaultTextEncoder = computed(() => defaultStackWant('video', 'text'))
+const videoDefaultVideoVae = computed(() => defaultStackWant('video', 'video_vae'))
+const videoDefaultAudioVae = computed(() => defaultStackWant('video', 'audio_vae'))
 const loadingCfg = ref(false)
 const saveState = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
 let saveTimer: number | null = null
@@ -171,14 +228,33 @@ const saveStateText = computed(() => {
 
 function syncStructuredFromConfig() {
   const va = parseVideoArgs(cfgForm.video_args)
+  if (!va.dit && cfgForm.video_ck) va.dit = inferVideoDit(cfgForm.video_ck)
   Object.assign(videoArgs, va)
   videoArgs.loras = va.loras.map(x => ({ ...x }))
   videoArgs.rest = va.rest.slice()
   videoExtra.value = joinArgTokens(va.rest)
   const ia = parseImageArgs(cfgForm.image_args)
+  if (!ia.dit && cfgForm.image_ck) ia.dit = inferImageDit(cfgForm.image_ck)
+  if (!ia.text) ia.text = inferImageText(ia.textEncoder)
   Object.assign(imageArgs, ia)
+  imageArgs.loras = ia.loras.map(x => ({ ...x }))
   imageArgs.rest = ia.rest.slice()
   imageExtra.value = joinArgTokens(ia.rest)
+}
+function onVideoCkChange() {
+  videoArgs.dit = inferVideoDit(cfgForm.video_ck)
+  composeVideoNow()
+  scheduleModelsSave(120)
+}
+function onImageCkChange() {
+  imageArgs.dit = inferImageDit(cfgForm.image_ck)
+  composeImageNow()
+  scheduleModelsSave(120)
+}
+function onImageTextEncoderChange() {
+  imageArgs.text = inferImageText(imageArgs.textEncoder)
+  composeImageNow()
+  scheduleModelsSave(180)
 }
 function composeVideoNow() {
   videoArgs.rest = splitArgTokens(videoExtra.value)
@@ -210,14 +286,15 @@ function onImageExtraInput() {
   composeImageNow()
   scheduleModelsSave(650)
 }
-function loraOptions(cur: string) {
-  const items = loras.value.slice()
-  if (cur && !items.some(x => x.name === cur)) items.unshift({ name: cur, bytes: 0, kind: 'video', missing: true })
+function loraOptions(cur: string, prefer: 'video' | 'image' = 'video') {
+  const rank = (x: any) => x.kind === prefer ? 0 : (x.kind === 'other' ? 2 : 1)
+  const items = loras.value.slice().sort((a, b) => rank(a) - rank(b) || (Number(b.bytes) || 0) - (Number(a.bytes) || 0))
+  if (cur && !items.some(x => x.name === cur)) items.unshift({ name: cur, bytes: 0, kind: 'other', missing: true })
   return items
 }
 function loraOptionLabel(x: any) {
   const size = x.bytes ? ' · ' + fmtBytes(x.bytes) : (x.missing ? ' · 未找到文件' : '')
-  const tag = x.kind === 'video' ? ' · H3' : ''
+  const tag = x.kind === 'video' ? ' · H3' : (x.kind === 'image' ? ' · 图片' : '')
   return x.name + size + tag
 }
 function addLora() {
@@ -236,6 +313,24 @@ function removeLora(i: number) {
 }
 function onLoraChange() {
   composeVideoNow()
+  scheduleModelsSave(180)
+}
+function addImageLora() {
+  const used = new Set((imageArgs.loras || []).map(x => x.name))
+  const pick = loras.value.find(x => x.kind === 'image' && !used.has(x.name))
+    || loras.value.find(x => !used.has(x.name))
+  if (!imageArgs.loras) imageArgs.loras = []
+  imageArgs.loras.push({ name: pick ? pick.name : '', strength: 1, mode: 'fold' })
+  composeImageNow()
+  scheduleModelsSave(120)
+}
+function removeImageLora(i: number) {
+  imageArgs.loras.splice(i, 1)
+  composeImageNow()
+  scheduleModelsSave(120)
+}
+function onImageLoraChange() {
+  composeImageNow()
   scheduleModelsSave(180)
 }
 
@@ -342,6 +437,13 @@ async function loadLoras() {
     loras.value = (r && r.loras) || []
   } catch { loras.value = loras.value || [] }
 }
+async function loadModelAssets() {
+  try {
+    const r: any = await getModelAssets()
+    modelAssets.text_encoders = Array.isArray(r.text_encoders) ? r.text_encoders : []
+    modelAssets.vae = Array.isArray(r.vae) ? r.vae : []
+  } catch { /* 保留旧列表 */ }
+}
 async function loadModelInfo() {
   modelLoading.value = true
   try {
@@ -364,6 +466,7 @@ async function saveModels(auto = false) {
     })
     if (seq === saveSeq) saveState.value = 'saved'
     await app.refreshServer()
+    await loadModelInfo()
     if (!auto) toast('模型配置已保存；重启 tela serve 后生效', 'ok')
   } catch (e: any) {
     if (seq === saveSeq) saveState.value = 'error'
@@ -401,13 +504,14 @@ onMounted(async () => {
   await loadConfig()
   loadCkpts()
   loadLoras()
+  loadModelAssets()
   loadModelInfo()
   if (tab.value === 'server') loadLog()
   if (tab.value === 'upgrade') app.refreshUpdate(false, true).catch(() => {})
 })
 watch(tab, (t) => {
   if (t === 'server') loadLog()
-  if (t === 'video' || t === 'image') { loadLoras(); loadModelInfo() }
+  if (t === 'video' || t === 'image') { loadLoras(); loadModelAssets(); loadModelInfo() }
   if (t === 'upgrade') app.refreshUpdate(false, true).catch(() => {})
 })
 onBeforeUnmount(() => {
@@ -625,21 +729,30 @@ onBeforeUnmount(() => {
             <div class="card-head">
               <span class="card-title">视频模型（视频生成 · H3）</span>
               <span class="grow"></span>
-              <button class="btn sm ghost" :disabled="modelLoading" @click="loadModelInfo(); loadLoras()"><Icon name="refresh" :size="13" />刷新组件状态</button>
+              <button class="btn sm ghost" :disabled="modelLoading" @click="loadModelInfo(); loadLoras(); loadModelAssets()"><Icon name="refresh" :size="13" />刷新组件状态</button>
             </div>
             <div class="field">
               <label class="lbl param-label">checkpoint <i>主模型权重</i>
-                <HelpTip text="要加载的视频主模型权重文件（如 minimax-h3-ref2va-int4.safetensors）。切换视频 / 图片模型时，会按这里的 checkpoint 与启动参数重启 tela serve。" />
+                <HelpTip text="要加载的视频主模型权重文件（如 minimax-h3-ref2va-int4.safetensors）。切换视频 / 图片模型时，会按这里的 checkpoint 与启动参数重启 tela serve。选不同权重时会按文件名自动填好 DiT 量化。" />
               </label>
-              <select class="inp" v-model="cfgForm.video_ck" @change="scheduleModelsSave(120)">
+              <select class="inp" v-model="cfgForm.video_ck" @change="onVideoCkChange">
                 <option value="">（未选择）</option>
                 <option v-for="n in videoCkOptions" :key="n" :value="n">{{ n }}</option>
               </select>
             </div>
             <div class="param-grid">
               <div class="field">
+                <label class="lbl param-label">文本编码器 <i>--text-encoder · 可空</i>
+                  <HelpTip text="H3 用的 Qwen3-VL-32B 文本编码器。留「自动」由 Tela 按默认顺序查找（当前生效文件见下方组件状态）；也可以直接选 text_encoders\\ 里的其它文件，选后会自动写入 --text-encoder 并参与组件状态检查。" />
+                </label>
+                <select class="inp" v-model="videoArgs.textEncoder" @change="onVideoArgChange">
+                  <option value="">自动（{{ videoDefaultTextEncoder || 'Tela 默认' }}）</option>
+                  <option v-for="x in videoTextEncoderOptions" :key="x.name" :value="x.name">{{ assetOptionLabel(x) }}</option>
+                </select>
+              </div>
+              <div class="field">
                 <label class="lbl param-label">DiT 量化 <i>--quant dit</i>
-                  <HelpTip text="视频主模型 DiT 的计算精度。w4a8＝4bit 权重 × 8bit 激活，INT4 量化权重（当前 minimax-h3-ref2va-int4）推荐用它；int8 配 INT8 权重；bf16 是原始精度最慢；nvfp4 / nvfp4a8 仅 Blackwell 显卡有意义。选「自动」则不传该参数，由 tela 按权重文件自行判断（INT4 权重会自动用 w4a8）。" />
+                  <HelpTip text="视频主模型 DiT 的计算精度。选择主模型时会按文件名自动填好（INT4→w4a8、NVFP4→nvfp4、其它→int8），也可以手动改；自包含 INT4 权重需要显式 w4a8/w4a4。选「自动」则不传该参数，由 Tela 自行判断。" />
                 </label>
                 <select class="inp" v-model="videoArgs.dit" @change="onVideoArgChange">
                   <option value="">自动（按权重判断）</option>
@@ -650,6 +763,31 @@ onBeforeUnmount(() => {
                   <option value="nvfp4a8">nvfp4a8 · FP4 权重 + 8bit 激活</option>
                   <option value="bf16">bf16 · 原始精度（最慢）</option>
                 </select>
+                <div class="hint">选主模型自动填：{{ inferVideoDit(cfgForm.video_ck) || '—' }}，可手动改</div>
+              </div>
+              <div class="field">
+                <label class="lbl param-label">视频 VAE <i>--video-vae · 可空</i>
+                  <HelpTip text="H3 的 3D 视频 VAE 编码器。留「自动」由 Tela 按默认文件查找（当前生效文件见下方组件状态）；也可从 vae\\ 里选 mm-h3 视频 VAE 文件。" />
+                </label>
+                <select class="inp" v-model="videoArgs.videoVae" @change="onVideoArgChange">
+                  <option value="">自动（{{ videoDefaultVideoVae || 'Tela 默认' }}）</option>
+                  <option v-for="x in videoVaeOptions" :key="x.name" :value="x.name">{{ assetOptionLabel(x) }}</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="lbl param-label">音频 VAE <i>--audio-vae · 可空</i>
+                  <HelpTip text="H3 的音频 VAE（BigVGAN）。留「自动」由 Tela 默认查找（当前生效文件见下方组件状态）；也可以手动选择 vae\\ 里的 H3 音频 VAE 文件。" />
+                </label>
+                <select class="inp" v-model="videoArgs.audioVae" @change="onVideoArgChange">
+                  <option value="">自动（{{ videoDefaultAudioVae || 'Tela 默认' }}）</option>
+                  <option v-for="x in videoAudioVaeOptions" :key="x.name" :value="x.name">{{ assetOptionLabel(x) }}</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="lbl param-label">CFG 引导系数 <i>--cfg · 可空</i>
+                  <HelpTip text="Classifier-Free Guidance 强度。留空＝按 Tela / 预设默认（H3 加速 LoRA 通常保持 1.0）；调高会更贴提示词，但速度更慢、可能过饱和。" />
+                </label>
+                <input class="inp" type="number" min="0" max="20" step="0.1" placeholder="默认（常用 1.0）" v-model="videoArgs.cfg" @change="onVideoArgChange" />
               </div>
               <div class="field">
                 <label class="lbl param-label">Spark 稀疏注意力 <i>--spark</i>
@@ -674,9 +812,6 @@ onBeforeUnmount(() => {
                 <span class="unit"><input class="inp" type="number" min="1" max="256" step="1" placeholder="自动" v-model="videoArgs.ram" @change="onVideoArgChange" /><em>GB</em></span>
               </div>
             </div>
-            <details class="settings-fold" :open="videoArgs.loras.filter(l => l.name).length > 0">
-              <summary>LoRA 适配器与其它启动参数 <span class="muted small">（已配置 {{ videoArgs.loras.filter(l => l.name).length }} 个 LoRA）</span></summary>
-              <div class="fold-body">
             <div class="field">
               <label class="lbl param-label">LoRA 适配器 <i>--lora · 可叠加多个</i>
                 <HelpTip text="LoRA 按「文件 : 强度 : 模式」传给 --lora。模式：branch＝运行时分支，INT4/NVFP4 量化权重选它（当前 AnyFlow 4 步 LoRA 用 branch）；fold＝折叠进权重，INT8/BF16 权重选它（启动慢但推理快）；ref＝参考行分支，仅 codec 类 LoRA 用；自动＝不写模式由 tela 判断。强度 1.0 为原强度，常调 0.6~1.2。点「＋ 添加 LoRA」可再叠一个，已装的 LoRA 从下拉里选（自动扫描模型目录 loras\\）。" />
@@ -700,9 +835,12 @@ onBeforeUnmount(() => {
               </div>
               <div><button class="btn sm" type="button" @click="addLora"><Icon name="plus" :size="13" />添加 LoRA</button></div>
             </div>
+            <details class="settings-fold" :open="!!videoExtra">
+              <summary>其它启动参数 <span class="muted small">（高级，原样追加到命令行末尾）</span></summary>
+              <div class="fold-body">
             <div class="field">
               <label class="lbl param-label">其它启动参数 <i>原样追加到命令行末尾</i>
-                <HelpTip text="没拆成上面表单的 tela serve 启动参数，按空格分隔原样拼接。例如：--preset anyflow2-ref2va、--text-encoder xxx.safetensors、--cuda-graph on、--preload-codecs off。一般留空即可。" />
+                <HelpTip text="没拆成上面表单的 tela serve 启动参数，按空格分隔原样拼接。例如：--preset anyflow2-ref2va、--cuda-graph on、--preload-codecs off。一般留空即可。" />
               </label>
               <input class="inp mono" v-model="videoExtra" @input="onVideoExtraInput" placeholder="留空即可；例：--cuda-graph on --spark-topk 0.15" />
             </div>
@@ -752,21 +890,39 @@ onBeforeUnmount(() => {
             <div class="card-head">
               <span class="card-title">图片模型（图片生成 · Ideogram 4.6）</span>
               <span class="grow"></span>
-              <button class="btn sm ghost" :disabled="modelLoading" @click="loadModelInfo(); loadLoras()"><Icon name="refresh" :size="13" />刷新组件状态</button>
+              <button class="btn sm ghost" :disabled="modelLoading" @click="loadModelInfo(); loadLoras(); loadModelAssets()"><Icon name="refresh" :size="13" />刷新组件状态</button>
             </div>
             <div class="field">
               <label class="lbl param-label">checkpoint <i>主模型权重</i>
-                <HelpTip text="图片主模型权重文件（ideogram_4.6_int8_convrot.safetensors）。切换到图片模式时按这里的配置重启 tela serve；还要同时放好文本编码器 qwen3vl_8b_int8_convrot.safetensors 和 flux2-vae.safetensors，下方会显示组件状态。" />
+                <HelpTip text="要加载的图片主模型权重文件（如 ideogram_4.6_int8_convrot.safetensors）。只列 diffusion_models\ 下文件名含 ideogram 的权重；选不同权重时会按文件名自动填好 DiT 量化。" />
               </label>
-              <select class="inp" v-model="cfgForm.image_ck" @change="scheduleModelsSave(120)">
+              <select class="inp" v-model="cfgForm.image_ck" @change="onImageCkChange">
                 <option value="">（未选择）</option>
                 <option v-for="n in imageCkOptions" :key="n" :value="n">{{ n }}</option>
               </select>
             </div>
             <div class="param-grid">
               <div class="field">
+                <label class="lbl param-label">文本编码器 <i>--text-encoder · 可空</i>
+                  <HelpTip text="Ideogram 4.6 用的 Qwen3-VL-8B 文本编码器。留「自动」由 Tela 默认查找（当前生效文件见下方组件状态）；也可以直接选 text_encoders\ 里的 Tela 兼容版本（int8_convrot / w4a8_tela / bf16）。换文件后文本量化会自动跟着改。" />
+                </label>
+                <select class="inp" v-model="imageArgs.textEncoder" @change="onImageTextEncoderChange">
+                  <option value="">自动（{{ imageDefaultTextEncoder || 'Tela 默认' }}）</option>
+                  <option v-for="x in imageTextEncoderOptions" :key="x.name" :value="x.name">{{ assetOptionLabel(x) }}</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="lbl param-label">VAE <i>--vae · 可空</i>
+                  <HelpTip text="Ideogram 4.6 使用的 Flux.2 VAE。留「自动」由 Tela 默认查找 flux2-vae.safetensors；也可以从 vae\ 里手动选择其它 flux2 开头文件。所选文件会参与下方组件状态检查。" />
+                </label>
+                <select class="inp" v-model="imageArgs.vae" @change="onImageArgChange">
+                  <option value="">自动（Tela 默认 flux2-vae）</option>
+                  <option v-for="x in imageVaeOptions" :key="x.name" :value="x.name">{{ assetOptionLabel(x) }}</option>
+                </select>
+              </div>
+              <div class="field">
                 <label class="lbl param-label">采样步数 <i>--steps</i>
-                  <HelpTip text="去噪采样步数。Ideogram 4.6 官方推荐 12 步（默认 12）；调大更慢、细节提升很小，超过 16 步收益基本没有。" />
+                  <HelpTip text="去噪采样步数。Ideogram 4.6 官方推荐 12 步（默认 12）；调大更慢、细节提升很小，超过 16 步收益基本没有。Studio 当前图片适配器会发送 steps=12（不传 steps 时），这里改小会被请求体覆盖。" />
                 </label>
                 <input class="inp" type="number" min="1" max="100" step="1" placeholder="12" v-model="imageArgs.steps" @change="onImageArgChange" />
               </div>
@@ -780,24 +936,10 @@ onBeforeUnmount(() => {
                 </select>
               </div>
               <div class="field">
-                <label class="lbl param-label">DiT 量化 <i>--quant dit</i>
-                  <HelpTip text="图片主模型 DiT 精度：int8 对应 ideogram_4.6_int8_convrot.safetensors（9GB，推荐，官方默认）；bf16 需要 ideogram_4.6_bf16.safetensors（18GB，质量上限但慢很多）。选「自动」由 tela 按权重判断。" />
+                <label class="lbl param-label">CFG 引导系数 <i>--cfg</i>
+                  <HelpTip text="Classifier-Free Guidance 强度。Ideogram 4.6 是 CFG-free 蒸馏模型，只接受 0~1（通常保持 1.0；传大于 1 会报错）。留空不传时按模型默认 1.0。" />
                 </label>
-                <select class="inp" v-model="imageArgs.dit" @change="onImageArgChange">
-                  <option value="">自动</option>
-                  <option value="int8">int8</option>
-                  <option value="bf16">bf16</option>
-                </select>
-              </div>
-              <div class="field">
-                <label class="lbl param-label">文本编码器 <i>--quant text</i>
-                  <HelpTip text="文本编码器 Qwen3-VL-8B 的精度：int8 需要 qwen3vl_8b_int8_convrot.safetensors（8.8GB，推荐）；bf16 需要 qwen3vl_8b_bf16.safetensors（16.4GB，显存和耗时更大）。" />
-                </label>
-                <select class="inp" v-model="imageArgs.text" @change="onImageArgChange">
-                  <option value="">自动</option>
-                  <option value="int8">int8</option>
-                  <option value="bf16">bf16</option>
-                </select>
+                <input class="inp" type="number" min="0" max="1" step="0.05" placeholder="1.0" v-model="imageArgs.cfg" @change="onImageArgChange" />
               </div>
               <div class="field">
                 <label class="lbl param-label">显存预算 <i>--vram-budget</i>
@@ -805,43 +947,107 @@ onBeforeUnmount(() => {
                 </label>
                 <span class="unit"><input class="inp" type="number" min="1" max="96" step="0.5" placeholder="自动" v-model="imageArgs.vram" @change="onImageArgChange" /><em>GB</em></span>
               </div>
+              <div class="field">
+                <label class="lbl param-label">DiT 量化 <i>--quant dit</i>
+                  <HelpTip text="图片主模型 DiT 精度：int8 对应 ideogram_4.6_int8_convrot.safetensors（推荐）；bf16 需要 ideogram_4.6_bf16.safetensors。选择 checkpoint 时会按文件名自动填好（int8_ → int8，bf16_ → bf16），也可手动改；选「自动」不传该参数，由 Tela 读取权重判断。" />
+                </label>
+                <select class="inp" v-model="imageArgs.dit" @change="onImageArgChange">
+                  <option value="">自动（按权重判断）</option>
+                  <option value="int8">int8</option>
+                  <option value="bf16">bf16</option>
+                </select>
+                <div class="hint">选主模型自动填：{{ inferImageDit(cfgForm.image_ck) || '按 Tela 判断' }}，可手动改</div>
+              </div>
+              <div class="field">
+                <label class="lbl param-label">文本编码器量化 <i>--quant text</i>
+                  <HelpTip text="文本编码器 Qwen3-VL-8B 的精度。选不同文本编码器时会按文件名自动填（int8_convrot→int8，w4a8_tela→w4a8，bf16→bf16），也可以手动改；选「自动」不传该参数，由 Tela 探测权重文件。" />
+                </label>
+                <select class="inp" v-model="imageArgs.text" @change="onImageArgChange">
+                  <option value="">自动（按权重判断）</option>
+                  <option value="int8">int8</option>
+                  <option value="w4a8">w4a8（Tela 4bit，需配 w4a8 权重）</option>
+                  <option value="int4">int4</option>
+                  <option value="w4a16">w4a16</option>
+                  <option value="nvfp4">nvfp4</option>
+                  <option value="nvfp4a8">nvfp4a8</option>
+                  <option value="bf16">bf16</option>
+                </select>
+                <div class="hint">选文本编码器自动填：{{ inferImageText(imageArgs.textEncoder) || '按 Tela 判断' }}，可手动改</div>
+              </div>
             </div>
             <div class="field">
-              <label class="lbl param-label">其它启动参数 <i>原样追加到命令行末尾</i>
-                <HelpTip text="没拆成上面表单的 tela serve 启动参数，原样拼接。例如 --vae flux2-vae.safetensors。注意 Ideogram 4.6 只允许 vae / snapback 两个 option，snapback 由每次生成请求自动控制（单图开、多图关），不要写在这里。" />
+              <label class="lbl param-label">LoRA 适配器 <i>--lora · 可叠加多个</i>
+                <HelpTip text="Ideogram 4.6 LoRA 按「文件 : 强度 : 模式」传给 --lora。模式：fold＝折叠进权重（图片模型常用，当前 TurboTime 用 fold）；branch＝运行时分支；自动＝不写模式由 tela 判断。强度 1.0 为原强度，常调 0.6~1.2。点「＋ 添加 LoRA」可添加或叠加多个，文件自动扫描模型目录 loras\。" />
               </label>
-              <input class="inp mono" v-model="imageExtra" @input="onImageExtraInput" placeholder="留空即可；例：--vae flux2-vae.safetensors" />
+              <div class="lora-list">
+                <div v-for="(lr, i) in imageArgs.loras" :key="i" class="lorarow">
+                  <select class="inp" v-model="lr.name" title="LoRA 文件" @change="onImageLoraChange">
+                    <option value="">（不加载）</option>
+                    <option v-for="x in loraOptions(lr.name, 'image')" :key="x.name" :value="x.name">{{ loraOptionLabel(x) }}</option>
+                  </select>
+                  <input class="inp" type="number" step="0.05" min="0" max="3" title="强度（1.0 为原强度）" v-model.number="lr.strength" @change="onImageLoraChange" />
+                  <select class="inp" v-model="lr.mode" title="加载方式" @change="onImageLoraChange">
+                    <option value="">自动</option>
+                    <option value="fold">fold</option>
+                    <option value="branch">branch</option>
+                  </select>
+                  <button class="btn sm ghost" type="button" title="移除这条 LoRA" @click="removeImageLora(i)"><Icon name="x" :size="13" /></button>
+                </div>
+                <div v-if="!imageArgs.loras.length" class="loraempty">未加载 LoRA（纯底模生成）。点下方按钮可添加模型目录里已下载的 LoRA。</div>
+              </div>
+              <div><button class="btn sm" type="button" @click="addImageLora"><Icon name="plus" :size="13" />添加 LoRA</button></div>
             </div>
+            <details class="settings-fold" :open="!!imageExtra">
+              <summary>其它启动参数 <span class="muted small">（高级，原样追加到命令行末尾）</span></summary>
+              <div class="fold-body">
+            <div class="field">
+              <label class="lbl param-label">其它启动参数 <i>原样追加到命令行末尾</i>
+                <HelpTip text="没拆成上面表单的 tela serve 启动参数，原样拼接。一般留空即可；注意 Ideogram 4.6 只允许 vae / snapback 两个 option，snapback 由每次生成请求自动控制（单图开、多图关），不要写在这里。" />
+              </label>
+              <input class="inp mono" v-model="imageExtra" @input="onImageExtraInput" placeholder="留空即可；例：--snapback off" />
+            </div>
+              </div>
+            </details>
+
             <details class="settings-fold" :open="!!(modelInfo && modelInfo.image && !modelInfo.image.ready)">
               <summary>图片模型组件状态
                 <span class="muted small" v-if="modelLoading">· 检查中…</span>
                 <span class="small" v-else-if="modelInfo && modelInfo.image" :style="{ color: modelInfo.image.ready ? 'var(--ok)' : 'var(--warn)' }">
-                  · {{ modelInfo.image.ready ? '组件就绪' : '未下载完整' }}
+                  · {{ modelInfo.image.ready ? '组件就绪' : '未下载完整 / 所选文件缺失' }}
                 </span>
               </summary>
               <div class="fold-body">
               <div v-if="modelInfo && modelInfo.image" class="model-stack">
                 <div v-for="x in modelInfo.image.stack" :key="x.key" class="stack-item" :class="x.ok ? 'ok' : 'bad'">
-                  {{ x.ok ? '✓' : '✗' }} {{ x.subdir }}\{{ x.want }}
+                  {{ x.ok ? '✓' : '✗' }} {{ x.subdir }}\{{ x.want }}<template v-if="x.custom"> <span class="muted small">（所选文件）</span></template>
                 </div>
                 <div class="stack-item" :class="modelInfo.image.tokenizer_ok ? 'ok' : 'bad'">
                   {{ modelInfo.image.tokenizer_ok ? '✓' : '✗' }} qwen2-tokenizer（tela 自带）
                 </div>
                 <div v-if="!modelInfo.image.ready" class="hint" style="color:var(--warn);flex-basis:100%;margin:2px 0 0">
-                  未下载完整：去 Hugging Face {{ modelInfo.image.hf_repo }} 下载后放到 {{ modelInfo.image.root }}
-                  <div v-if="modelInfo.image.download_cmd" class="mono" style="margin-top:4px;word-break:break-all">{{ modelInfo.image.download_cmd }}</div>
+                  <div>缺少图片模型组件（按当前选择的文件检查）：</div>
+                  <div v-for="m in imageMissingFiles" :key="m.key" style="margin-top:4px">
+                    <div>
+                      {{ m.role }}：<span class="mono">{{ m.subdir }}\{{ m.want }}</span>
+                      <a v-if="m.hf_url" :href="m.hf_url" target="_blank" rel="noopener noreferrer" style="margin-left:6px">去 Hugging Face 下载</a>
+                    </div>
+                    <div class="mono small muted" style="word-break:break-all">放到：{{ m.target }}</div>
+                  </div>
+                  <div v-if="modelInfo.image.download_cmd" style="margin-top:4px">下载官方默认组件：<span class="mono" style="word-break:break-all">{{ modelInfo.image.download_cmd }}</span></div>
+                  <div v-if="modelInfo.image.root" class="small" style="margin-top:4px">模型目录：<span class="mono">{{ modelInfo.image.root }}</span></div>
+                  <div v-if="modelInfo.image.download_cmd" class="small" style="margin-top:2px">也可在项目目录执行 <span class="mono">python studio/tools/download_ideogram4.py</span></div>
                 </div>
               </div>
               <div v-else class="hint">尚未读取组件状态（点右上角「刷新组件状态」）</div>
               </div>
             </details>
-            <div class="hint" style="margin:0 0 8px">LoRA 支持：Ideogram 4.6 可在上方「其它启动参数」里追加 `--lora 文件名:1.0:fold`（或 `:branch`）。图片模型的 LoRA 目录与视频共用 loras\\。</div>
             <div class="save-bar">
               <button class="btn primary" @click="saveModels()"><Icon name="check" :size="14" />保存模型配置</button>
               <span class="hint" style="margin:0">参数改动会自动保存；切到 Tela 图片模型需重启 tela serve 后生效</span>
               <span class="grow"></span>
               <span class="pill" :class="saveState === 'error' ? 'err' : (saveState === 'saved' ? 'ok' : '')">{{ saveStateText }}</span>
             </div>
+            <div class="hint" style="margin:0 0 8px">LoRA 支持：图片模型已接入上方结构化选择器（默认 fold）；文本编码器、VAE 来自模型目录 <span class="mono">text_encoders\</span> 与 <span class="mono">vae\</span>。</div>
           </div>
         </template>
 

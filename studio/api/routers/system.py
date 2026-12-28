@@ -362,6 +362,13 @@ def get_checkpoints():
     return {"ok": True, "data": models_service.list_checkpoints(context.cfg())}
 
 
+@router.get("/model-assets")
+def get_model_assets():
+    cfg = context.cfg()
+    assets = models_service.list_model_assets(cfg)
+    return {"ok": True, "roots": models_service.model_roots(cfg), **assets}
+
+
 @router.get("/ui-state")
 def get_ui_state():
     return {"ok": True, "state": config_service.load_ui_state(), "path": config_service.UI_STATE_PATH}

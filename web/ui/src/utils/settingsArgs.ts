@@ -7,9 +7,13 @@ export interface LoraSpec {
 }
 export interface VideoArgs {
   dit: string
+  cfg: string
   vram: string
   ram: string
   spark: string
+  textEncoder: string
+  videoVae: string
+  audioVae: string
   loras: LoraSpec[]
   loraNone: boolean
   rest: string[]
@@ -17,9 +21,14 @@ export interface VideoArgs {
 export interface ImageArgs {
   steps: string
   sampler: string
+  cfg: string
   dit: string
   text: string
   vram: string
+  textEncoder: string
+  vae: string
+  loras: LoraSpec[]
+  loraNone: boolean
   rest: string[]
 }
 
@@ -65,11 +74,44 @@ export function parseLoraPart(v: any): LoraSpec | null {
 
 const VID_DIT_VALUES = ['w4a8', 'int8', 'w4a4', 'nvfp4', 'nvfp4a8', 'bf16']
 const IMG_DIT_VALUES = ['int8', 'bf16']
-const IMG_TEXT_VALUES = ['int8', 'bf16']
+const IMG_TEXT_VALUES = ['int8', 'w4a8', 'int4', 'w4a16', 'nvfp4', 'nvfp4a8', 'bf16']
+
+/* 按所选权重文件名自动推断量化（设置页自动填、也可手动改） */
+export function inferVideoDit(ckpt: string): string {
+  const s = String(ckpt || '').toLowerCase()
+  if (!s) return ''
+  if (s.includes('int4') || s.includes('w4a4')) return 'w4a8'
+  if (s.includes('nvfp4')) return 'nvfp4'
+  return 'int8'
+}
+
+export function inferImageDit(ckpt: string): string {
+  const s = String(ckpt || '').toLowerCase()
+  if (s.includes('int8')) return 'int8'
+  if (s.includes('bf16')) return 'bf16'
+  return ''
+}
+
+export function inferImageText(te: string): string {
+  const s = String(te || '').toLowerCase()
+  if (!s) return 'int8' // 不指定文本编码器时 Tela 默认用 int8 那份
+  if (s.includes('w4a16')) return 'w4a16'
+  if (s.includes('w4a8')) return 'w4a8'
+  if (s.includes('nvfp4a8')) return 'nvfp4a8'
+  if (s.includes('nvfp4')) return 'nvfp4'
+  if (s.includes('bf16')) return 'bf16'
+  if (s.includes('int8')) return 'int8'
+  if (s.includes('int4')) return 'int4'
+  return ''
+}
 
 export function parseVideoArgs(str: any): VideoArgs {
   const toks = splitArgTokens(str)
-  const out: VideoArgs = { dit: '', vram: '', ram: '', spark: '', loras: [], loraNone: false, rest: [] }
+  const out: VideoArgs = {
+    dit: '', cfg: '', vram: '', ram: '', spark: '',
+    textEncoder: '', videoVae: '', audioVae: '',
+    loras: [], loraNone: false, rest: [],
+  }
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i], nx = toks[i + 1]
     if (t === '--quant' && nx !== undefined) {
@@ -78,6 +120,12 @@ export function parseVideoArgs(str: any): VideoArgs {
       }
       out.rest.push(t, nx); i++; continue
     }
+    if (t === '--cfg' && nx !== undefined && Number.isFinite(Number(nx))) {
+      out.cfg = fmtNumArg(nx); i++; continue
+    }
+    if (t === '--text-encoder' && nx !== undefined) { out.textEncoder = nx; i++; continue }
+    if (t === '--video-vae' && nx !== undefined) { out.videoVae = nx; i++; continue }
+    if (t === '--audio-vae' && nx !== undefined) { out.audioVae = nx; i++; continue }
     if (t === '--lora' && nx !== undefined) {
       if (nx.toLowerCase() === 'none') { out.loraNone = true; i++; continue }
       const lr = parseLoraPart(nx)
@@ -107,9 +155,16 @@ export function composeVideoArgs(a: VideoArgs | null): string {
   const p: string[] = []
   if (!a) return ''
   if (a.dit && a.dit !== 'auto') p.push('--quant', 'dit=' + a.dit)
+  if (a.cfg !== '' && a.cfg !== null && a.cfg !== undefined) {
+    const n = fmtNumArg(a.cfg)
+    if (n !== '') p.push('--cfg', n)
+  }
   if (a.vram !== '' && a.vram !== null && a.vram !== undefined) p.push('--vram-budget', (fmtNumArg(a.vram) || '0') + 'gb')
   if (a.ram !== '' && a.ram !== null && a.ram !== undefined) p.push('--ram-budget', (fmtNumArg(a.ram) || '0') + 'gb')
   if (a.spark === 'on' || a.spark === 'off') p.push('--spark', a.spark)
+  if (a.textEncoder) p.push('--text-encoder', a.textEncoder)
+  if (a.videoVae) p.push('--video-vae', a.videoVae)
+  if (a.audioVae) p.push('--audio-vae', a.audioVae)
   if (a.loraNone) p.push('--lora', 'none')
   ;(a.loras || []).forEach(lr => {
     if (!lr || !lr.name) return
@@ -123,11 +178,20 @@ export function composeVideoArgs(a: VideoArgs | null): string {
 
 export function parseImageArgs(str: any): ImageArgs {
   const toks = splitArgTokens(str)
-  const out: ImageArgs = { steps: '', sampler: '', dit: '', text: '', vram: '', rest: [] }
+  const out: ImageArgs = {
+    steps: '', sampler: '', cfg: '', dit: '', text: '',
+    vram: '', textEncoder: '', vae: '',
+    loras: [], loraNone: false, rest: [],
+  }
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i], nx = toks[i + 1]
     if (t === '--steps' && nx !== undefined && /^\d+$/.test(nx)) { out.steps = nx; i++; continue }
     if (t === '--sampler' && nx !== undefined && nx.toLowerCase() === 'euler') { out.sampler = 'euler'; i++; continue }
+    if (t === '--cfg' && nx !== undefined && Number.isFinite(Number(nx))) {
+      out.cfg = fmtNumArg(nx); i++; continue
+    }
+    if (t === '--text-encoder' && nx !== undefined) { out.textEncoder = nx; i++; continue }
+    if (t === '--vae' && nx !== undefined) { out.vae = nx; i++; continue }
     if (t === '--quant' && nx !== undefined) {
       const low = nx.toLowerCase()
       if (low.startsWith('dit=') && IMG_DIT_VALUES.includes(low.slice(4))) { out.dit = low.slice(4); i++; continue }
@@ -139,6 +203,12 @@ export function parseImageArgs(str: any): ImageArgs {
       if (gb !== '') { out.vram = gb; i++; continue }
       out.rest.push(t, nx); i++; continue
     }
+    if (t === '--lora' && nx !== undefined) {
+      if (nx.toLowerCase() === 'none') { out.loraNone = true; i++; continue }
+      const lr = parseLoraPart(nx)
+      if (lr) out.loras.push(lr); else out.rest.push(t, nx)
+      i++; continue
+    }
     out.rest.push(t)
   }
   return out
@@ -149,9 +219,23 @@ export function composeImageArgs(a: ImageArgs | null): string {
   if (!a) return ''
   if (a.steps !== '' && a.steps !== null && a.steps !== undefined) p.push('--steps', String(a.steps))
   if (a.sampler) p.push('--sampler', a.sampler)
+  if (a.cfg !== '' && a.cfg !== null && a.cfg !== undefined) {
+    const n = fmtNumArg(a.cfg)
+    if (n !== '') p.push('--cfg', n)
+  }
   if (a.dit && a.dit !== 'auto') p.push('--quant', 'dit=' + a.dit)
   if (a.text && a.text !== 'auto') p.push('--quant', 'text=' + a.text)
   if (a.vram !== '' && a.vram !== null && a.vram !== undefined) p.push('--vram-budget', (fmtNumArg(a.vram) || '0') + 'gb')
+  if (a.textEncoder) p.push('--text-encoder', a.textEncoder)
+  if (a.vae) p.push('--vae', a.vae)
+  if (a.loraNone) p.push('--lora', 'none')
+  ;(a.loras || []).forEach(lr => {
+    if (!lr || !lr.name) return
+    const st = fmtNumArg(lr.strength === '' || lr.strength === null || lr.strength === undefined ? 1 : lr.strength) || '1'
+    let v = lr.name + ':' + st
+    if (lr.mode) v += ':' + lr.mode
+    p.push('--lora', v)
+  })
   return joinArgTokens(p.concat(a.rest || []))
 }
 
