@@ -742,3 +742,17 @@ A：前端已做自动校正：若本地没有手动选择过分辨率（或旧�
 - `docs/赵云单骑救主_*.md`：项目早期沉淀的分镜 / 资产 / 结构化提示词范例文档，可作为写提示词与资产卡的参考。
 - 上游引擎：[sfumato-ai/tela](https://github.com/sfumato-ai/tela)；模型仓库：`sfumato-ai/MiniMax-H3-INT4`、`Comfy-Org/MiniMax-H3`、`ideogram-ai/Ideogram-4.6-dev-Comfy`。
 - 模型权重的授权与使用条款以各自仓库 / 发布方的许可为准；本仓库不包含任何模型权重与引擎二进制。
+
+---
+
+## 18. License
+
+本项目自有源码（`studio/`、`web/`、`tests/`、`docs/` 等，不含第三方依赖）采用 [MIT License](LICENSE) 开源。
+
+你可以自由使用、复制、修改、合并、发布、分发、再许可和/或销售本软件，只需在所有副本或重要部分中保留版权声明与许可声明（即署名）。
+
+以下内容不适用 MIT 许可，也不随本仓库分发：
+
+- 上游引擎 [sfumato-ai/tela](https://github.com/sfumato-ai/tela) 及其二进制（由 `runtime/tela/` 在运行时下载），遵循上游项目许可；
+- 模型权重及生成的图片 / 视频 / 音频等素材，遵循各自模型仓库与发布方的使用条款；
+- 第三方 npm / Python 依赖，保持各自的开源许可证。
