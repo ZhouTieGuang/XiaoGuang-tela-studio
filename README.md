@@ -1,6 +1,6 @@
 # XiaoGuang
 
-**本地单机 AI 动态漫 / AI 短剧创作台**：把「故事大纲 → 分场剧本 → 资产卡与出图 → 结构化分镜 → 视频/图片生成 → 成片合成与字幕 → 归档回填」整条链路放进一个本地 Web 界面。
+**本地单机 AI 动态漫 / AI 短剧创作台**：把「故事大纲 → 分场剧本 → 结构化分镜（提取资产）→ 资产卡与出图 → 出片（视频生成）→ 成片合成与字幕 → 归档回填」整条链路放进一个本地 Web 界面。
 
 - **后端**：Python 3.10+ / FastAPI + SQLite + 统一任务调度器（`studio/`）
 - **前端**：Vue 3 + Pinia + TypeScript + Vite（`web/ui/`，构建产物在 `web/app/`）
@@ -39,20 +39,21 @@
 | 模块 | 能力 |
 | --- | --- |
 | 多项目管理 | 一个项目 = 一部片子；新建时选名称、主题、画面风格（33 张内置风格卡）、画幅比例；项目数据独立存盘、带 revision 冲突检测与每日快照 |
-| 故事 / 剧本 | LLM 生成故事大纲、分场剧本、逐场改写；SSE 流式返回，边生成边显示 |
+| 故事 / 剧本 | LLM 生成故事大纲、分场剧本、逐场改写；后端托管流式任务，实时显示思考过程与正文，刷新页面或短暂断网后自动重连恢复；任务状态在 Studio 进程内存中（重启后失效），完成结果已落盘 |
 | 资产库 | 角色 / 道具 / 场景资产卡；每个资产有出图提示词、负面词、参考图绑定、主图锁定；支持一键生图、从图片库选图、大图预览 |
-| 分镜 | LLM 按场生成结构化分镜（镜号 `SH01…`、时长帧数、参考槽、台词、分镜提示词）；支持自动拆镜、场次增删/移动后自动重排镜号并迁移绑定；校验问题面板 |
-| 片场（生成） | 从资产或镜头一键预填（参考图、尾帧硬首帧、分辨率、提示词）；手动加自定义参考图 / 音频 / 视频参考；提交视频或图片任务，实时预览、进度、取消；草稿服务端持久化，刷新不丢 |
-| 批量生成 | 服务端串行队列：资产一键生图、分镜一键生视频（可按场），SSE 推送进度 |
-| 成片归档 | 视频生成完成后自动归档、抽取封面与尾帧、按需柔化音轨、回填镜头成片；归档页统一查看与回绑 |
+| 分镜 | LLM 按场生成结构化分镜（镜号 `SH01…`、时长帧数、参考槽、台词、分镜提示词）；以文字阅读 / 编辑为主，阅读态把 `0.5s / 1.0s…` 时间点逐行展示；支持自动拆镜、场次增删/移动后自动重排镜号并迁移绑定；校验问题面板；只负责生成分镜与提取资产，不再承担视频生成 |
+| 出片 | 视频卡片优先：成片 / 实时进度 / 时长 / 参考就绪 / 沿用上一帧常显；支持单镜「生视频 / 重新生成」、按场或全部「一键生成视频」、成片候选切换与归档换片；分镜文字默认折叠只读，可展开查看并「复制 Prompt」或跳去分镜页编辑；卡片直接提供「去片场细调」 |
+| 片场（生成） | 从资产或出片卡片一键预填（参考图、尾帧硬首帧、分辨率、提示词）；手动加自定义参考图 / 音频 / 视频参考；提交视频或图片任务，实时预览、进度、取消；草稿服务端持久化，刷新不丢 |
+| 批量生成 | 服务端串行队列：资产一键生图、出片页分镜一键生视频（可按场），SSE 推送进度 |
+| 成片归档 | 视频生成完成后自动归档、抽取封面与尾帧、按需柔化音轨、回填镜头成片；归档页统一查看与回绑，并跳回出片页 |
 | 合成与字幕 | 按场或全片 ffmpeg 规范化拼接成片；本地 faster-whisper 对齐分镜台词生成 ASS/SRT 字幕；缺镜严格模式拦截 |
 | 中文编辑 + 英文生成稿 | 项目里始终编辑中文分镜稿；发送给模型前由服务端翻译成英文六段式（视频）/ 自然英文（图片），保护标签、时间码与原始台词 |
-| 硬首帧承接 | 上一镜有尾帧且本镜勾选 `prev_tail` 时，自动把上一镜尾帧作为本镜 `first_frame` 传给 Tela，保证跨镜人物一致与动作连续 |
+| 硬首帧承接 | 上一镜有尾帧且本镜勾选 `prev_tail` 时，自动把上一镜尾帧作为本镜 `first_frame` 传给 Tela，保证跨镜人物一致与动作连续；同一场次内「承接上一镜」的镜头即使 LLM 漏写也会自动补 `prev_tail` |
 | 引擎一键安装/升级 | 仅源码也能用：从 GitHub Release 下载 Windows 版 Tela 引擎包，校验、解压、备份、失败回滚、重启 serve |
 | 模型检查与提示 | 启动 / 切换模型 / 安装引擎后自动检查 H3 视频栈与 Ideogram 图片栈，缺文件时返回明确清单与 Hugging Face 下载提示 |
 | 运行时管理 | 停止 / 启动 / 重启 `tela serve`，视频模型 ↔ 图片模型切换（GPU 独占 + 忙检查），日志查看，GPU 状态 |
 | 远程访问 | 可选 ZeroTier 额外监听 + LAN 令牌闸 + Host/Origin 校验，手机或别的电脑也能打开 |
-| 任务中心 | 全局任务台（生图 / 视频 / 批量 / 合成），基于统一 SQLite 调度器 + SSE 事件流，刷新后可恢复 |
+| 任务中心 | 全局任务台（生图 / 视频 / 批量 / 合成），基于统一 SQLite 调度器 + SSE 事件流，刷新后可恢复；视频任务入口跳转「出片」页 |
 
 ---
 
@@ -63,24 +64,27 @@
 | 页面 | 路径 | 作用 |
 | --- | --- | --- |
 | 项目 | `/projects` | 新建 / 打开 / 重命名 / 删除项目；选择画幅与风格 |
-| 故事 | `/story` | 生成与编辑大纲；分场列表；项目设置（画风、画幅、标题、导出） |
-| 剧本 | `/script` | 逐场生成 / 修改场次剧本 |
-| 资产 | `/assets` | 角色 / 道具 / 场景资产卡，生图、绑图、设主图 |
-| 分镜 | `/shots` | 按场生成分镜、逐镜编辑；校验问题；一键生成视频 / 去片场细调 / 去合成 |
-| 合成 | `/compose` | 选场次、看胶条时间线、合成成片、下载 MP4 / SRT |
-| 片场 | `/gen` | 工作台：图片 / 视频参数、参考槽、提示词、实时预览、任务台 |
-| 归档成片 | `/gen/archive` | 历史归档成片列表、预览、回绑镜头 |
+| 故事（第 1 步） | `/story` | 生成与编辑大纲；分场列表；项目设置（画风、画幅、标题、导出） |
+| 剧本（第 2 步） | `/script` | 逐场生成 / 修改场次剧本 |
+| 分镜（第 3 步） | `/shots` | 按场生成分镜、文字阅读 / 编辑、校验与提取资产；阅读态时间点自动换行；不再放置视频生成入口 |
+| 资产（第 4 步） | `/assets` | 角色 / 道具 / 场景资产卡，生图、绑图、设主图；底部引导去出片页 |
+| 出片（第 5 步） | `/produce` | 视频卡片为主：单镜 / 一键生视频、成片候选、沿用上一帧、折叠分镜文字与复制 Prompt、去片场细调 / 去分镜页编辑 |
+| 合成（第 6 步） | `/compose` | 选场次、看胶条时间线、合成成片、下载 MP4 / SRT |
+| 片场 | `/gen` | 工作台：图片 / 视频参数、参考槽、提示词、实时预览、任务台；由出片卡片「去片场细调」预填进入 |
+| 归档成片 | `/gen/archive` | 历史归档成片列表、预览、回绑镜头（跳转出片页） |
+| 归档图片 | `/gen/images` | 图片库归档列表与预览 |
 | 设置 | `/settings` | LLM 接入、tela serve、视频模型、图片模型、生图引擎、路径与输出、Tela 升级 |
 
-**推荐流程：**
+**推荐流程（左侧 6 步导航，另有归档辅助入口）：**
 
 1. **新建项目**：填名称 / 主题，选画面风格与画幅（`9:16` / `16:9` / `3:4` / `4:3` / `1:1`）。
-2. **故事**：LLM 生成大纲 → 拆成场次 → 在「剧本」页逐场生成或手改剧本。
-3. **资产**：为角色 / 道具 / 场景维护资产卡；绑图或一键生图（生图后自动设为主图）。
-4. **分镜**：按场生成分镜（镜号连续自动对齐）；在分镜页检查与微调；校验只报结构性问题。
-5. **生成**：从分镜页一键生视频（串行批量），或点「去片场细调」预填参考图 / 尾帧 / 分辨率 / 提示词后单独生成；完成后自动归档并回填镜头。
-6. **合成**：进入「合成」页选择场次或全片合成，带字幕导出 MP4 / SRT。
-7. **归档**：成片统一保存在归档目录，归档页可预览、下载、重新绑定到镜头。
+2. **故事**：LLM 生成大纲 → 拆成场次；生成过程实时显示思考与正文，刷新或断线可重连。
+3. **剧本**：在「剧本」页逐场生成或手改剧本。
+4. **分镜**：按场生成分镜（镜号连续自动对齐，自动提取人物 / 道具 / 场景资产）；在分镜页阅读或编辑文字——阅读态把 `0.5s / 1.0s…` 时间点逐行展示，编辑态可改标题、六段式提示词和台词；校验只报结构性问题。
+5. **资产**：为角色 / 道具 / 场景维护资产卡；绑图或一键生图（生图后自动设为主图）。
+6. **出片**：按分镜与资产主图生成视频——按场或全部「一键生成视频」、单镜「生视频 / 重新生成」，或点「去片场细调」预填参考图 / 尾帧 / 分辨率 / 提示词后单独生成；成片候选可切换 / 解绑或从归档换片；「沿用上一帧」按镜控制；缺资产图可直接「去补图」；展开文字可「复制 Prompt」或跳去分镜页编辑；完成后自动归档并回填成片。
+7. **合成**：进入「合成」页选择场次或全片合成，带字幕导出 MP4 / SRT。
+8. **归档（辅助）**：成片统一保存在归档目录，归档页可预览、下载、重新绑定到镜头。
 
 ---
 
@@ -250,7 +254,7 @@ huggingface-cli download ideogram-ai/Ideogram-4.6-dev-Comfy `
 | `custom` | 任意 OpenAI 兼容接口（填 `base_url` / `model` / `api_key`） |
 | `mock` | Mock 测试，不出网（自动化测试用） |
 
-可选 `temperature`、`reasoning_effort`（`none` / `low` / `high` / `max`）。大纲、分场剧本、场次分镜、提示词中译英都使用这套 LLM。API Key 只在配置与请求进程内使用，不写入任务表与事件流。
+可选 `temperature`、`reasoning_effort`（`none` / `low` / `high` / `max`）。大纲、分场剧本、场次分镜、提示词中译英都使用这套 LLM；分镜生成未显式配置或值无效时回落到 `low`（不会强制 `high`），生成过程的思考增量与正文增量都会流式展示。API Key 只在配置与请求进程内使用，不写入任务表与事件流。
 
 ---
 
@@ -286,9 +290,11 @@ huggingface-cli download ideogram-ai/Ideogram-4.6-dev-Comfy `
 
 ### 8.1 结构化生成
 
-- 分镜按「场」生成（SSE `POST /projects/{pid}/scenes/{sid}/storyboard:stream`），产出 JSON：场次信息、镜头数组、新增资产等；解析带 JSON 容错抽取（`studio/domain/text/json_salvage.py`）。
+- 分镜按「场」生成，产出 JSON：场次信息、镜头数组、新增资产等；解析带 JSON 容错抽取（`studio/domain/text/json_salvage.py`）。
+- 大纲 / 剧本 / 分镜均由**后端托管 LLM 任务**执行：前端先 `:start` 创建任务，再通过 `/llm-tasks/{tid}/stream` 订阅；思考内容与正文均实时流式输出，刷新页面或断网后会自动查询进行中任务并先恢复 snapshot 再续传增量。任务只保存在 Studio 进程内存中，服务重启后旧任务失效（完成结果已落盘）；旧的直连 `:stream` 接口保留兼容。
 - 每场镜号全局连续：`SH01…SHN`。场次下移 / 删除 / 重生成后，服务端与前端都会重排镜号，并同步迁移 `shot.scene`、`shot_media`（成片绑定）、`prev_tail`（首帧承接）、`issues`，避免串号。
 - 重生成中间场次时，重排使用独立映射，不会与其它场次已有绑定冲突。
+- 分镜页默认阅读态：一镜一段展示标题、参考资产、摘要、台词、详细描述、声音与完整提示词折叠；阅读态会把 `detailed_description` 中每个 `0.5s / 1.0s / 1.5s…` 时间点自动另起一行（仅展示换行，不修改原始 prompt）。编辑态按镜头块编辑标题、完整提示词和台词行。
 
 ### 8.2 中文编辑稿 → 英文发送稿
 
@@ -329,6 +335,7 @@ huggingface-cli download ideogram-ai/Ideogram-4.6-dev-Comfy `
 
 - 某镜引用了上一镜尾帧（`prev_tail`）时，预填接口会在上一镜已有成片尾帧的情况下返回 `first_frame_mode: true` 与 `first_frame_iid`，并在发送视频任务时作为 `first_frame`（data URI）传给 Tela——Tela 会把它追加为最后一个 `<Picture N>`。
 - 预填同时会对提示词做硬首帧适配：去掉开头状态里重复的静态朝向 / 姿态（以首帧为准）、精简首帧约束、修正旧稿里「尾帧仅作参考」的表述。
+- 生成分镜后，同一场次内 `start_state` 以「承接上一镜 / 上镜 / 上一镜头」开头、且不是换景 / 时间跳跃 / 反打的镜头，即使 LLM 漏写也会由 `ensure_scene_prev_tails` 自动补上 `prev_tail` 槽位；出片页每个镜头可单独查看 / 切换「沿用上一帧」。
 - 上一镜还没有成片尾帧时会明确提示缺少哪一镜尾帧。
 
 ### 8.7 敏感资产提示词
@@ -341,19 +348,27 @@ huggingface-cli download ideogram-ai/Ideogram-4.6-dev-Comfy `
 
 ### 9.1 片场生成
 
-- **预填**：从资产卡或分镜进入片场时，自动带出提示词、参考图（场景 / 角色 / 道具 / 自定义参考 / 上一镜尾帧）、帧数、分辨率（项目画幅中档）；预填后的修改可写回资产 / 分镜。
+- **预填**：从资产卡或出片页卡片「去片场细调」进入片场时，自动带出提示词、参考图（场景 / 角色 / 道具 / 自定义参考 / 上一镜尾帧）、帧数、分辨率（项目画幅中档）；预填后的修改可写回资产 / 分镜。
 - **草稿持久化**：提示词、参考图文件、首帧选择等草稿保存在服务端 `workspace/drafts/`，刷新或重开页面不丢；同时按项目 / 任务上下文恢复绑定。
 - **任务**：视频与图片任务都走统一任务调度器（SQLite `jobs` 表），支持排队、取消、进度、阶段、SSE 推送；视频支持实时低清预览接口（`/api/v1/video-jobs/{jid}/preview`）与流式状态。
 - **批量**：`POST /api/v1/projects/{pid}/batches`，`kind = asset_image`（资产一键生图）或 `shot_video`（分镜一键生视频，可传 `scene` 只跑某场）；服务端串行执行，通过 SSE `batch.updated` 推送进度，可取消。
 - **自动回填**：视频任务完成后自动归档并绑定到对应镜头（`shot_media.picked`）；图片任务完成后自动绑定到资产。
 
-### 9.2 归档
+### 9.2 出片（视频生成）
+
+- **卡片布局**：视频优先，卡片顶部显示成片封面 / 生成中进度 / 未出片占位；标题行右侧固定露出「去片场细调」与「生成 / 重新生成 / 生视频」两个按钮（手机端按钮放到下一行等宽并排）；下方常显时长、耗时、参考就绪度与「沿用上一帧」开关。
+- **选片**：已有成片时在「成片候选」行切换候选、解绑或「从归档换片」；未出片卡片在视频区提供「从归档选片」。
+- **批量 / 单镜**：顶部「一键生成视频」按当前筛选场次或全部场次串行排队（只跑还没有成片的分镜）；单卡按钮直接提交单镜视频任务，刷新页面不中断，完成后自动归档并设为成片。
+- **文字与复制**：分镜文字默认折叠为只读；展开可看台词、开场 / 收尾、参考明细和完整提示词，六段式 Prompt 上方提供「复制 Prompt」，展开区顶部可「去分镜页编辑」。
+- **缺图处理**：参考资产未绑主图时显示「去补图」，点击跳到资产页并打开对应资产；缺上一镜成片时给出明确提示。
+
+### 9.3 归档
 
 - 归档目录默认 `workspace/media/videos`（可在配置 `archive_dir` 指定）；每个成片有元数据 JSON、封面、尾帧图。
 - `audio_soft`（默认开启）对 H3 生成音频做柔化：`highpass=f=60,lowpass=f=8000`，压掉高频嘶声床。
-- 归档页（`/gen/archive`）可统一浏览历史归档成片、预览、下载，并重新回绑到镜头。
+- 归档页（`/gen/archive`）可统一浏览历史归档成片、预览、下载，并重新回绑到镜头；卡片跳转回出片页定位对应镜头。
 
-### 9.3 合成与字幕
+### 9.4 合成与字幕
 
 - **合成**：按场次或全片，把已选成片按分镜顺序规范化（同分辨率 / 帧率 / 音频编码）后用 ffmpeg `concat` 输出 `final.mp4`（存放在项目目录 `workspace/projects/<pid>/compose/`）。严格模式缺镜会拦截并返回 400；也支持 `allow_partial` 部分合成（只拼已有成片）。
 - **字幕**：`studio/services/subtitles.py` 用本地 `faster-whisper`（small / int8 / CPU）逐镜识别找语音起止时间，再与分镜 `dialogue` 原文做序列匹配对齐；字幕正文永远取分镜台词原文。
@@ -363,7 +378,7 @@ huggingface-cli download ideogram-ai/Ideogram-4.6-dev-Comfy `
   - 首次使用会下载 faster-whisper small 模型到 `workspace/state/subtitle_models/`。
 - 合成接口：`GET/POST/DELETE /api/v1/projects/{pid}/compose`，下载 `…/compose/video`、`…/compose/srt`、`…/compose/poster`。
 
-### 9.4 FFmpeg 查找顺序
+### 9.5 FFmpeg 查找顺序
 
 `studio/services/archive.py` 的 `find_ffmpeg` 依次查找：配置 `paths.ffmpeg` → `runtime/ffmpeg/ffmpeg.exe`（或 `ffmpeg`）→ 环境变量 `TELA_FFMPEG` → Tela 可执行文件同目录 → `PATH` 中的 `ffmpeg` → 常见安装位置。找不到时合成 / 归档 / 抽帧相关操作会报错。
 
@@ -379,7 +394,7 @@ Tela/
 │  ├─ __main__.py                # 入口：python -m studio
 │  ├─ main.py                    # 启动流程：配置/目录/SQLite → 调度器 → FastAPI → tela serve
 │  ├─ api/                       # FastAPI 应用工厂、LAN 令牌鉴权、Tela 同源代理、统一错误包络
-│  │  └─ routers/                # system.py / projects.py / jobs.py / media.py / translate.py
+│  │  └─ routers/                # system.py / projects.py / jobs.py / media.py / translate.py / llm_tasks.py
 │  ├─ core/                      # 配置（studio.json）、相对路径布局、SQLite、全局运行态 RT、常量与模型清单
 │  ├─ domain/                    # 纯函数领域层（无 IO）
 │  │  ├─ media.py                # 画幅、分辨率三档、帧数网格
@@ -391,7 +406,7 @@ Tela/
 │  │  └─ text/                   # JSON 容错抽取
 │  ├─ runtime/                   # 统一任务调度器（SQLite + 车道配额）、GPU 仲裁、SSE 事件总线、worker 注册
 │  ├─ services/                  # 业务服务
-│  │  ├─ story.py / generation.py# 项目存储、LLM 大纲/剧本/分镜生成流、合并落盘
+│  │  ├─ story.py / generation.py / llm_tasks.py # 项目存储、LLM 大纲/剧本/分镜生成、后端托管任务与 SSE 订阅
 │  │  ├─ style.py / image_store.py / image_gen.py   # 风格、图片库、生图（ComfyUI / Tela Ideogram）
 │  │  ├─ video_gen.py / video_jobs.py / prefill.py  # 视频提交、任务跟踪、预填
 │  │  ├─ batch.py                # 一键批量（资产生图 / 分镜生视频）
@@ -408,7 +423,7 @@ Tela/
 │     └─ src/
 │        ├─ api/                 # 统一 fetch 封装、类型化 API、schema.d.ts（由 OpenAPI 生成）
 │        ├─ stores/              # app / story / workbench 等 Pinia store
-│        ├─ features/            # 按页面拆分：projects / story / assets / shots / compose / gen / settings
+│        ├─ features/            # 按页面拆分：projects / story / shots / assets / produce / compose / gen / settings
 │        ├─ components/          # 顶栏、导航、任务台、弹窗等通用组件
 │        ├─ styles/              # 全局样式
 │        └─ router.ts            # 页面路由
@@ -533,9 +548,19 @@ Tela/
 | GET / PUT / PATCH | `/projects/{pid}/story` | 读取 / 保存项目全量（含 revision 冲突检测） |
 | GET | `/projects/{pid}/story/export` | 导出项目 Markdown |
 | GET | `/projects/{pid}/validate` | 项目结构校验（含场次 `validation` / `issues`） |
-| POST | `/projects/{pid}/outline:stream` | SSE：生成大纲 |
-| POST | `/projects/{pid}/scenes/{sid}/script:stream` | SSE：生成场次剧本 |
-| POST | `/projects/{pid}/scenes/{sid}/storyboard:stream` | SSE：生成场次分镜 |
+| POST | `/projects/{pid}/outline:start` | 启动后端托管大纲任务 |
+| POST | `/projects/{pid}/scenes/{sid}/script:start` | 启动后端托管场次剧本任务 |
+| POST | `/projects/{pid}/scenes/{sid}/storyboard:start` | 启动后端托管场次分镜任务 |
+| POST | `/projects/{pid}/outline:stream`、`…/script:stream`、`…/storyboard:stream` | 旧版直连 SSE 接口（兼容保留） |
+
+### LLM 托管任务（大纲 / 剧本 / 分镜）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/projects/{pid}/llm-tasks` | 项目 LLM 任务列表（`active=1` 仅进行中） |
+| GET | `/llm-tasks/{tid}` | 任务快照（状态、已累积思考 / 正文、结果或错误） |
+| GET | `/llm-tasks/{tid}/stream?after=0` | SSE 订阅：先发 snapshot，再续传思考 / 正文增量，直到 done / error / cancelled；断线重连可带 `after` |
+| POST | `/llm-tasks/{tid}/cancel` | 取消 LLM 任务 |
 
 ### 资产、镜头与预填
 
@@ -663,7 +688,7 @@ cd ..\..; .venv\Scripts\python.exe qa\gate.py
 .venv\Scripts\python.exe qa\gate.py --skip-frontend  # 跳过 npm 检查与构建（仍做契约漂移）
 ```
 
-门禁需要 Node.js（`npm` 在 PATH 中）。当前全量基线：**127 项测试通过**（`fast` 52 + `integration` 75），前后端类型检查、构建、OpenAPI / TS 契约漂移检查全部通过。
+门禁需要 Node.js（`npm` 在 PATH 中）。当前全量基线：**142 项测试通过**（`fast` 63 + `integration` 79），前后端类型检查、构建、OpenAPI / TS 契约漂移检查全部通过。
 
 ### 15.2 pytest 分层
 
@@ -683,10 +708,10 @@ cd ..\..; .venv\Scripts\python.exe qa\gate.py
 
 测试目录：
 
-- `tests/domain/`：画幅与分辨率（`test_media.py`）、分镜清洗校验（`test_storyboard_normalize_validate.py`）、项目校验、合成计划与字幕、翻译保护、风格与资产、领域纯度守卫等；
+- `tests/domain/`：画幅与分辨率（`test_media.py`）、分镜清洗校验（`test_storyboard_normalize_validate.py`）、`prev_tail` 自动回填（`test_prev_tail_autofill.py`）、项目校验、合成计划与字幕、翻译保护、风格与资产、领域纯度守卫等；
 - `tests/data/`：项目 / 媒体 / 任务数据层、任务敏感字段清理；
 - `tests/runtime/`：调度器与运行时、分层依赖守卫；
-- `tests/api/`：FastAPI 集成（P4/P5、流式、翻译流程、视频任务生命周期、自定义参考槽、全流程回归 `test_flow_regressions.py`）。
+- `tests/api/`：FastAPI 集成（P4/P5、流式、后端托管 LLM 任务 `test_llm_tasks.py`、翻译流程、视频任务生命周期、自定义参考槽、全流程回归 `test_flow_regressions.py`）。
 
 ### 15.3 隔离冒烟
 

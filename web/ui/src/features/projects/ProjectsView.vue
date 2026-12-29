@@ -19,6 +19,9 @@ const newTheme = ref('')
 const newStyle = ref('real')
 const newAspect = ref('9:16')
 const creating = ref(false)
+const openingId = ref('')
+const renaming = ref(false)
+const deleting = ref(false)
 const ASPECT_OPTIONS = [
   { id: '9:16', label: '9:16 竖屏', desc: '短视频 / 抖音竖屏（默认）', w: 9, h: 16 },
   { id: '16:9', label: '16:9 横屏', desc: '宽银幕 / B站横屏', w: 16, h: 9 },
@@ -69,16 +72,16 @@ async function create() {
 }
 
 async function openProject(p: ProjectSummary) {
-  if (p.id !== app.activeId) {
-    try {
-      await app.selectProject(p.id)
-      toast('已打开项目「' + p.name + '」', 'ok')
-    } catch (e: any) {
-      toast('切换失败：' + e.message, 'err')
-      return
-    }
-  }
-  router.push('/story')
+  if (openingId.value) return
+  if (p.id === app.activeId) { router.push('/story'); return }
+  openingId.value = p.id
+  try {
+    await app.selectProject(p.id)
+    toast('已打开项目「' + p.name + '」', 'ok')
+    router.push('/story')
+  } catch (e: any) {
+    toast('切换失败：' + e.message, 'err')
+  } finally { openingId.value = '' }
 }
 
 function askRename(p: ProjectSummary) {
@@ -86,25 +89,31 @@ function askRename(p: ProjectSummary) {
   renameText.value = p.name
 }
 async function doRename() {
+  if (renaming.value) return
   const p = renameTarget.value
   if (!p) return
   const nm = renameText.value.trim()
   if (!nm) { toast('项目名不能为空', 'err'); return }
+  renaming.value = true
   try {
     await app.renameProject(p.id, nm)
     renameTarget.value = null
     toast('已重命名', 'ok')
   } catch (e: any) { toast('重命名失败：' + e.message, 'err') }
+  finally { renaming.value = false }
 }
 
 async function doDelete() {
+  if (deleting.value) return
   const p = deleteTarget.value
   if (!p) return
+  deleting.value = true
   try {
     await app.deleteProject(p.id)
     deleteTarget.value = null
     toast('已删除项目「' + p.name + '」', 'ok')
   } catch (e: any) { toast('删除失败：' + e.message, 'err') }
+  finally { deleting.value = false }
 }
 </script>
 
@@ -120,8 +129,8 @@ async function doDelete() {
       <div v-if="!app.projects.length" class="empty">
         还没有项目。点右上角「新建项目」，填个名字（或直接写主题）开始。
       </div>
-      <div v-else class="proj-grid">
-        <div v-for="p in app.projects" :key="p.id" class="proj-card" :class="{ on: p.id === app.activeId }" @click="openProject(p)">
+      <div v-else class="proj-grid" :class="{ 'is-busy': !!openingId }">
+        <div v-for="p in app.projects" :key="p.id" class="proj-card" :class="{ on: p.id === app.activeId, 'is-busy': openingId === p.id }" @click="openProject(p)">
           <div class="row" style="gap:6px">
             <div class="nm grow truncate">{{ p.name }}</div>
             <StatusBadge v-if="p.id === app.activeId" tone="ok" label="当前" />
@@ -136,13 +145,14 @@ async function doDelete() {
             <span class="tag dim" style="background:transparent;color:var(--dim)">{{ fmtTime(p.updated_at || p.created_at) }}</span>
           </div>
           <div class="foot" @click.stop>
-            <button class="btn sm" :class="{ primary: p.id === app.activeId }" @click="openProject(p)">
-              {{ p.id === app.activeId ? '继续编辑' : '打开' }}
-              <Icon name="chevron-right" :size="13" />
+            <button class="btn sm" :class="{ primary: p.id === app.activeId }" :disabled="!!openingId" @click="openProject(p)">
+              <span v-if="openingId === p.id" class="spin"></span>
+              {{ openingId === p.id ? '打开中…' : (p.id === app.activeId ? '继续编辑' : '打开') }}
+              <Icon v-if="openingId !== p.id" name="chevron-right" :size="13" />
             </button>
             <span class="grow"></span>
-            <button class="btn sm ghost" title="重命名" @click="askRename(p)"><Icon name="edit" :size="13" /></button>
-            <button class="btn sm ghost" title="删除" style="color:var(--err)" @click="deleteTarget = p"><Icon name="trash" :size="13" /></button>
+            <button class="btn sm ghost" title="重命名" aria-label="重命名项目" :disabled="!!openingId" @click="askRename(p)"><Icon name="edit" :size="13" /></button>
+            <button class="btn sm ghost" title="删除" aria-label="删除项目" style="color:var(--err)" :disabled="!!openingId" @click="deleteTarget = p"><Icon name="trash" :size="13" /></button>
           </div>
         </div>
       </div>
@@ -183,7 +193,9 @@ async function doDelete() {
       </div>
       <template #foot>
         <button class="btn" @click="showNew = false">取消</button>
-        <button class="btn primary" :disabled="creating" @click="create">{{ creating ? '创建中…' : '创建并进入故事页' }}</button>
+        <button class="btn primary" :disabled="creating" @click="create">
+          <span v-if="creating" class="spin"></span>{{ creating ? '创建中…' : '创建并进入故事页' }}
+        </button>
       </template>
     </Modal>
 
@@ -191,18 +203,22 @@ async function doDelete() {
     <Modal v-if="renameTarget" title="重命名项目" sm @close="renameTarget = null">
       <input class="inp" v-model="renameText" @keyup.enter="doRename" />
       <template #foot>
-        <button class="btn" @click="renameTarget = null">取消</button>
-        <button class="btn primary" @click="doRename">保存</button>
+        <button class="btn" :disabled="renaming" @click="renameTarget = null">取消</button>
+        <button class="btn primary" :disabled="renaming" @click="doRename">
+          <span v-if="renaming" class="spin"></span>{{ renaming ? '保存中…' : '保存' }}
+        </button>
       </template>
     </Modal>
 
     <!-- 删除确认 -->
     <Modal v-if="deleteTarget" title="删除项目" sm @close="deleteTarget = null">
       <p style="margin:0 0 6px">确定删除项目「<b>{{ deleteTarget.name }}</b>」？</p>
-      <p class="hint" style="margin:0">项目的大纲、剧本、资产、分镜、绑定的成片记录都会删掉，不可恢复。已生成的图片 / 归档视频文件本身不会被删。</p>
+      <p class="hint" style="margin:0">项目的大纲、剧本、分镜、资产、绑定的成片记录都会删掉，不可恢复。已生成的图片 / 归档视频文件本身不会被删。</p>
       <template #foot>
-        <button class="btn" @click="deleteTarget = null">取消</button>
-        <button class="btn danger" @click="doDelete">确认删除</button>
+        <button class="btn" :disabled="deleting" @click="deleteTarget = null">取消</button>
+        <button class="btn danger" :disabled="deleting" @click="doDelete">
+          <span v-if="deleting" class="spin"></span>{{ deleting ? '删除中…' : '确认删除' }}
+        </button>
       </template>
     </Modal>
   </div>

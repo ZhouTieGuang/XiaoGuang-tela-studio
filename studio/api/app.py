@@ -13,7 +13,7 @@ from . import context
 from .auth import LanGuardMiddleware
 from .errors import ApiError, error_response, install_exception_handlers
 from .proxy import proxy_to_base
-from .routers import jobs, media, projects, system, translate
+from .routers import jobs, llm_tasks, media, projects, system, translate
 
 API_PREFIX = "/api/v1"
 
@@ -80,7 +80,7 @@ def create_app(*, config: dict | None = None, extra_hosts=None) -> FastAPI:
 
     app.add_middleware(LanGuardMiddleware, cfg_getter=_cfg_getter, extra_hosts=extra_hosts)
 
-    for r in (system.router, projects.router, jobs.router, media.router, translate.router):
+    for r in (system.router, projects.router, llm_tasks.router, jobs.router, media.router, translate.router):
         app.include_router(r, prefix=API_PREFIX)
 
     web_dir = _app_dir()

@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import os
+import subprocess
 import time
 
 from ..adapters.repos import media_repo
@@ -33,6 +34,92 @@ def image_paths(cfg: dict, iid: str):
         os.path.join(d, iid + ".json"),
         os.path.join(d, iid + ".part"),
     )
+
+
+# 缩略图宽度档位（请求宽度就近向上落档，避免任意宽度生成过多缓存文件）
+THUMB_WIDTHS = (160, 240, 320, 360, 480, 640, 720, 960, 1280)
+
+
+def clamp_thumb_width(w) -> int:
+    try:
+        n = int(w or 0)
+    except (TypeError, ValueError):
+        return 0
+    if n <= 0:
+        return 0
+    for step in THUMB_WIDTHS:
+        if n <= step:
+            return step
+    return THUMB_WIDTHS[-1]
+
+
+def make_thumb(src: str, out: str, w: int, ff: str) -> str:
+    """用 ffmpeg 把 src 缩成宽不超过 w 的 JPEG 写到 out（原子替换；输出比源新则复用）。失败返回空串。"""
+    if not (ff and src and os.path.isfile(src) and os.path.getsize(src) > 0):
+        return ""
+    try:
+        if os.path.isfile(out) and os.path.getsize(out) > 0 and os.path.getmtime(out) >= os.path.getmtime(src):
+            return out
+    except OSError:
+        pass
+    try:
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+    except OSError:
+        pass
+    tmp = out + ".tmp.jpg"
+    cmd = [ff, "-y", "-loglevel", "error", "-i", src, "-frames:v", "1",
+           "-vf", "scale='min(%d,iw)':-2" % int(w), "-q:v", "4", tmp]
+    kwargs = {"creationflags": 0x08000000} if os.name == "nt" else {}
+    try:
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45, **kwargs)
+    except Exception:
+        return ""
+    try:
+        if os.path.isfile(tmp) and os.path.getsize(tmp) > 0:
+            os.replace(tmp, out)
+            return out
+    except OSError:
+        pass
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    return ""
+
+
+def remove_thumbs(tdir: str, prefix: str):
+    """删除某个 id 的全部缩略图缓存（<id>_w<宽>.jpg）。"""
+    if not os.path.isdir(tdir):
+        return
+    head = prefix + "_w"
+    try:
+        names = os.listdir(tdir)
+    except OSError:
+        return
+    for name in names:
+        if name.startswith(head) and name.endswith(".jpg"):
+            try:
+                os.remove(os.path.join(tdir, name))
+            except OSError:
+                pass
+
+
+def image_thumb(cfg: dict, iid: str, w: int) -> str:
+    """生成/复用图片缩略图：<images_dir>/thumbs/<iid>_w<w>.jpg。源优先同名 jpg 再 png。失败返回空串。"""
+    if not valid_job_id(iid):
+        return ""
+    w = clamp_thumb_width(w)
+    if w <= 0:
+        return ""
+    png, _jp, _part = image_paths(cfg, iid)
+    jpg = os.path.splitext(png)[0] + ".jpg"
+    src = jpg if (os.path.isfile(jpg) and os.path.getsize(jpg) > 0) else png
+    if not (os.path.isfile(src) and os.path.getsize(src) > 0):
+        return ""
+    from . import archive as archive_service  # 延迟导入，避免与 archive 模块循环依赖
+    ff = archive_service.find_ffmpeg(cfg)
+    out = os.path.join(images_dir(cfg), "thumbs", "%s_w%d.jpg" % (iid, w))
+    return make_thumb(src, out, w, ff)
 
 
 def images_list(cfg: dict) -> list:
@@ -127,6 +214,7 @@ def image_delete(cfg: dict, iid: str) -> bool:
             removed = True
         except OSError:
             pass
+    remove_thumbs(os.path.join(images_dir(cfg), "thumbs"), iid)
     try:
         media_repo.mark_deleted(iid)
     except Exception:

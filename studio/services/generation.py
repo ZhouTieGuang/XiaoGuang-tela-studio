@@ -19,7 +19,7 @@ from ..domain.storyboard.templates import (MOCK_ASSETS, MOCK_OUTLINE_TEXT, MOCK_
                                           MOCK_SPEAKERS, MOCK_STORY, OUTLINE_SYSTEM, SCENE_SYSTEM,
                                           STORYBOARD_SCENE_APPENDIX, STORYBOARD_SYSTEM_V2)
 from ..domain.text.json_salvage import extract_json as _extract_json
-from .llm import llm_stream_events, llm_cfg
+from .llm import LLM_EFFORTS, llm_stream_events, llm_cfg
 from .story import load_story_project, save_story_project
 from .style import normalize_asset_prompt, resolve_project_style
 
@@ -158,6 +158,9 @@ def outline_stream_events(cfg: dict, pid: str, theme: str, data: dict | None = N
                     yield {"error": ev["error"]}
                     text = ""
                     break
+                if ev.get("reasoning"):
+                    yield {"reasoning": ev["reasoning"]}
+                    continue
                 if "note" in ev:
                     yield {"note": ev["note"]}
                     continue
@@ -233,6 +236,9 @@ def scene_script_stream_events(cfg: dict, pid: str, idx: int, data: dict | None 
                     yield {"error": ev["error"]}
                     text = ""
                     break
+                if ev.get("reasoning"):
+                    yield {"reasoning": ev["reasoning"]}
+                    continue
                 if "note" in ev:
                     yield {"note": ev["note"]}
                     continue
@@ -445,7 +451,8 @@ def storyboard_stream_events(cfg: dict, pid: str, scene_id: str, data: dict | No
                 {"role": "system", "content": STORYBOARD_SYSTEM_V2 + STORYBOARD_SCENE_APPENDIX},
                 {"role": "user", "content": ctx + "\n\n请按系统规则输出本场分镜 JSON。"},
             ]
-            sb_effort = c.get("reasoning_effort") if c.get("reasoning_effort") in ("high", "max") else "high"
+            cfg_eff = c.get("reasoning_effort")
+            sb_effort = cfg_eff if cfg_eff in LLM_EFFORTS else "low"
             err = ""
             emitted_error = False
             done = False
@@ -460,6 +467,9 @@ def storyboard_stream_events(cfg: dict, pid: str, scene_id: str, data: dict | No
                         yield {"error": err}
                         text = ""
                         break
+                    if ev.get("reasoning"):
+                        yield {"reasoning": ev["reasoning"]}
+                        continue
                     if "note" in ev:
                         if ev["note"] == "truncated":
                             truncated = True

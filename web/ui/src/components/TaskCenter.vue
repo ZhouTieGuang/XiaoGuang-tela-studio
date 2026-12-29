@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useWorkbenchStore } from '@/stores/workbench'
+import { promptBrief } from '@/util'
 import { toast } from '@/toast'
 import Icon from './Icon.vue'
 import Drawer from './Drawer.vue'
@@ -25,6 +26,8 @@ const router = useRouter()
 const open = ref(false)
 const filter = ref<'all' | 'active' | 'failed'>('all')
 const refreshing = ref(false)
+const cancelling = ref(false)
+const openingKey = ref('')
 
 const BATCH_LABEL: Record<string, string> = { asset_image: '一键生图', shot_video: '一键生成视频' }
 
@@ -67,7 +70,7 @@ const entries = computed<TaskEntry[]>(() => {
     out.push({
       key: 'v:' + j.id, kind: 'video', state, raw: j, owner,
       title: owner.type === 'shot' && owner.shot ? `镜头 ${owner.shot} · 视频` : `视频任务 ${String(j.id || '').slice(-6)}`,
-      detail: j.status === 'failed' ? (j.error || '生成失败') : active ? `${stageOf(j)} · ${Math.round(j.progress || 0)}%` : (j.prompt || '—'),
+      detail: j.status === 'failed' ? (j.error || '生成失败') : active ? `${stageOf(j)} · ${Math.round(j.progress || 0)}%` : promptBrief(j.prompt),
       progress: active ? (j.progress || 0) : null,
       time: Number(j.finishedAt || j.updatedAt || j.createdAt || 0),
     })
@@ -79,7 +82,7 @@ const entries = computed<TaskEntry[]>(() => {
     out.push({
       key: 'i:' + j.id, kind: 'image', state, raw: j, owner,
       title: owner.type === 'asset' && owner.code ? `资产 ${owner.code} · 生图` : '片场 · 生图',
-      detail: j.status === 'failed' ? (j.error || '生图失败') : active ? (j.stage || '生成中') : (j.prompt || '—'),
+      detail: j.status === 'failed' ? (j.error || '生图失败') : active ? (j.stage || '生成中') : promptBrief(j.prompt_zh || j.prompt),
       progress: active ? (j.progress || 0) : null,
       time: Number(j.updatedAt || j.createdAt || 0),
     })
@@ -118,21 +121,27 @@ function canOpen(e: TaskEntry) {
 }
 
 async function openEntry(e: TaskEntry) {
+  if (openingKey.value) return
   if (e.kind === 'video') { wb.openPreview(e.raw); return }
   if (e.kind === 'image') {
     const iid = e.raw.result && e.raw.result.iid
     if (!iid) return
-    let it = wb.images.find((x: any) => x.id === iid)
-    if (!it) { await wb.loadImages(); it = wb.images.find((x: any) => x.id === iid) }
-    if (it) wb.previewImage = it
-    else toast('图片已不在图片库中', 'err')
+    openingKey.value = e.key
+    try {
+      let it = wb.images.find((x: any) => x.id === iid)
+      if (!it) { await wb.loadImages(); it = wb.images.find((x: any) => x.id === iid) }
+      if (it) wb.previewImage = it
+      else toast('图片已不在图片库中', 'err')
+    } catch (err: any) {
+      toast('打开图片失败：' + err.message, 'err')
+    } finally { openingKey.value = '' }
   }
 }
 
 function goHandle(e: TaskEntry) {
   open.value = false
   if (e.kind === 'video' && e.owner?.type === 'shot' && e.owner.shot) {
-    router.push({ path: '/shots', query: { shot: e.owner.shot } })
+    router.push({ path: '/produce', query: { shot: e.owner.shot } })
     return
   }
   if (e.kind === 'image' && e.owner?.type === 'asset' && e.owner.code) {
@@ -140,17 +149,20 @@ function goHandle(e: TaskEntry) {
     return
   }
   if (e.kind === 'batch') {
-    router.push(e.raw.kind === 'shot_video' ? '/shots' : '/assets')
+    router.push(e.raw.kind === 'shot_video' ? '/produce' : '/assets')
     return
   }
   router.push('/gen')
 }
 
 async function cancelBatch() {
+  if (cancelling.value) return
+  cancelling.value = true
   try {
     await wb.cancelBatch()
     toast('已请求取消：当前这一项结束后停止排队', 'ok')
   } catch (e: any) { toast('取消失败：' + e.message, 'err') }
+  finally { cancelling.value = false }
 }
 async function refreshAll() {
   if (refreshing.value) return
@@ -201,8 +213,12 @@ async function refreshAll() {
           <div class="task-item-detail clamp2">{{ e.detail || '—' }}</div>
           <div v-if="e.progress != null" class="bar" style="margin-top:6px"><i :style="{ width: Math.max(3, e.progress) + '%' }"></i></div>
           <div class="task-item-actions">
-            <button v-if="e.kind === 'batch' && e.state === 'active'" class="btn sm danger" @click="cancelBatch">取消批量</button>
-            <button v-if="canOpen(e)" class="btn sm" @click="openEntry(e)">{{ e.kind === 'video' ? '查看视频' : '查看图片' }}</button>
+            <button v-if="e.kind === 'batch' && e.state === 'active'" class="btn sm danger" :disabled="cancelling" @click="cancelBatch">
+              <span v-if="cancelling" class="spin"></span>{{ cancelling ? '取消中…' : '取消批量' }}
+            </button>
+            <button v-if="canOpen(e)" class="btn sm" :disabled="openingKey === e.key" @click="openEntry(e)">
+              <span v-if="openingKey === e.key" class="spin"></span>{{ openingKey === e.key ? '读取中…' : (e.kind === 'video' ? '查看视频' : '查看图片') }}
+            </button>
             <button v-if="e.state === 'failed'" class="btn sm" @click="goHandle(e)">去处理</button>
           </div>
         </div>

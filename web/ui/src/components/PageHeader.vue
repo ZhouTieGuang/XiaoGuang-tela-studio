@@ -4,7 +4,7 @@ withDefaults(defineProps<{
   step?: number
   total?: number
   sub?: string
-}>(), { total: 5 })
+}>(), { total: 6 })
 </script>
 
 <template>

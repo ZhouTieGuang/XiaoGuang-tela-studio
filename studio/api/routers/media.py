@@ -77,8 +77,17 @@ def delete_image(iid: str):
 
 
 @router.get("/images/{iid}/file")
-def image_file(iid: str, variant: str = Query("")):
-    png, _meta_json, _part = image_store.image_paths(context.cfg(), str(iid or "").strip())
+def image_file(iid: str, variant: str = Query(""), w: int = Query(0), t: str = Query("")):
+    """图片文件。带 w= 时返回缩略图（JPEG，按 THUMB_WIDTHS 落档并缓存到 thumbs/），省流量用。
+    带 t=（前端传的图片 mtime 版本号）或缩略图时可以长缓存，否则让浏览器每次校验。"""
+    cfg = context.cfg()
+    iid = str(iid or "").strip()
+    if w > 0:
+        thumb = image_store.image_thumb(cfg, iid, w)
+        if thumb:
+            return FileResponse(thumb, media_type="image/jpeg",
+                                headers={"Cache-Control": "private, max-age=604800"})
+    png, _meta_json, _part = image_store.image_paths(cfg, iid)
     jpg = os.path.splitext(png)[0] + ".jpg"
     p = jpg if (variant == "jpg" and os.path.isfile(jpg)) else png
     if not (os.path.isfile(p) and os.path.getsize(p) > 0):
@@ -86,8 +95,9 @@ def image_file(iid: str, variant: str = Query("")):
             p = jpg
         else:
             raise ApiError(404, "image_not_found", "图片不存在：%s" % iid)
+    cache = "private, max-age=604800" if t else "no-cache"
     return FileResponse(p, media_type="image/jpeg" if p.lower().endswith(".jpg") else "image/png",
-                        headers={"Cache-Control": "no-store"})
+                        headers={"Cache-Control": cache})
 
 
 # ---------- 媒体表（P2 media 索引） ----------
@@ -183,19 +193,26 @@ def archive_video(aid: str):
     mp4, _jp, _poster = archive_paths(context.cfg(), aid)
     if not (os.path.isfile(mp4) and os.path.getsize(mp4) > 0):
         raise ApiError(404, "archive_not_found", "not archived")
-    return FileResponse(mp4, media_type="video/mp4", headers={"Cache-Control": "no-store"})
+    # 归档 id 唯一不可变，可放心让浏览器缓存；FileResponse 原生支持 Range，<video> 可按需拉流
+    return FileResponse(mp4, media_type="video/mp4", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.get("/archive/{aid}/poster")
-def archive_poster(aid: str):
+def archive_poster(aid: str, w: int = Query(0), t: str = Query("")):
     cfg = context.cfg()
     _mp4, _jp, _poster = archive_paths(cfg, aid)
+    if w > 0:
+        thumb = archive_service.archive_poster_thumb(cfg, aid, w)
+        if thumb:
+            return FileResponse(thumb, media_type="image/jpeg",
+                                headers={"Cache-Control": "private, max-age=604800"})
     jpg = archive_service.archive_poster_path(archive_service.archive_dir(cfg), aid)
     if not (os.path.isfile(jpg) and os.path.getsize(jpg) > 0):
         archive_service.archive_poster_gen(cfg, aid)
     if not (os.path.isfile(jpg) and os.path.getsize(jpg) > 0):
         raise ApiError(404, "poster_unavailable", "poster unavailable")
-    return FileResponse(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    cache = "private, max-age=604800" if (w > 0 or t) else "no-cache"
+    return FileResponse(jpg, media_type="image/jpeg", headers={"Cache-Control": cache})
 
 
 # ---------- 合成 ----------
@@ -315,7 +332,7 @@ def submit_compose(pid: str, body: dict | None = Body(default=None), scope: str 
 
 
 @router.get("/projects/{pid}/compose/video")
-def compose_video(pid: str, scope: str = Query("all")):
+def compose_video(pid: str, scope: str = Query("all"), t: str = Query("")):
     _require_project(pid)
     sc = _norm_scope(scope)
     if not sc:
@@ -323,7 +340,8 @@ def compose_video(pid: str, scope: str = Query("all")):
     f = compose_service.compose_final(pid, sc)
     if not (os.path.isfile(f) and os.path.getsize(f) > 0):
         raise ApiError(404, "compose_not_ready", "还没有合成成片")
-    return FileResponse(f, media_type="video/mp4", headers={"Cache-Control": "no-store"})
+    cache = "private, max-age=86400" if t else "no-cache"
+    return FileResponse(f, media_type="video/mp4", headers={"Cache-Control": cache})
 
 
 @router.get("/projects/{pid}/compose/srt")
@@ -340,7 +358,7 @@ def compose_srt(pid: str, scope: str = Query("all")):
                                  "Content-Disposition": 'attachment; filename="subtitles.srt"'})
 
 @router.get("/projects/{pid}/compose/poster")
-def compose_poster(pid: str, scope: str = Query("all")):
+def compose_poster(pid: str, scope: str = Query("all"), t: str = Query(""), w: int = Query(0)):
     _require_project(pid)
     sc = _norm_scope(scope)
     if not sc:
@@ -362,4 +380,12 @@ def compose_poster(pid: str, scope: str = Query("all")):
                 pass
     if not (os.path.isfile(jpg) and os.path.getsize(jpg) > 0):
         raise ApiError(404, "compose_poster_missing", "还没有合成封面")
-    return FileResponse(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    if w > 0:
+        ff = archive_service.find_ffmpeg(context.cfg())
+        out = os.path.join(os.path.dirname(jpg), "thumbs", os.path.basename(jpg) + "_w%d.jpg" % w)
+        thumb = image_store.make_thumb(jpg, out, image_store.clamp_thumb_width(w), ff)
+        if thumb:
+            return FileResponse(thumb, media_type="image/jpeg",
+                                headers={"Cache-Control": "private, max-age=604800"})
+    cache = "private, max-age=604800" if (w > 0 or t) else "no-cache"
+    return FileResponse(jpg, media_type="image/jpeg", headers={"Cache-Control": cache})

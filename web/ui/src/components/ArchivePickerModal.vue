@@ -7,16 +7,28 @@ import { useWorkbenchStore } from '@/stores/workbench'
 import Modal from './Modal.vue'
 import Icon from './Icon.vue'
 
-const props = defineProps<{ shot: string; exclude?: string[] }>()
+const props = defineProps<{ shot: string; exclude?: string[]; busy?: boolean }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'pick', vid: string): void }>()
 const app = useAppStore()
 const story = useStoryStore()
 const wb = useWorkbenchStore()
 const otherStories = ref<Record<string, any>>({})
 const q = ref('')
+const refreshing = ref(false)
+
+async function refresh() {
+  if (refreshing.value) return
+  refreshing.value = true
+  try { await wb.refreshArchive() } finally { refreshing.value = false }
+}
+
+function pick(vid: string) {
+  if (props.busy) return
+  emit('pick', vid)
+}
 
 onMounted(async () => {
-  wb.refreshArchive()
+  refresh()
   // 旧归档没有 owner 时，用提示词匹配所有项目的分镜来识别来源（各项目 story 只读、失败不影响弹窗）
   for (const p of app.projects || []) {
     if (!p?.id || p.id === app.activeId) continue
@@ -197,7 +209,9 @@ const filteredArchive = computed(() => {
 <template>
   <Modal :title="'选片 · 设为 ' + props.shot + ' 成片'" wide @close="emit('close')">
     <template #head>
-      <button class="btn sm" @click="wb.refreshArchive()"><Icon name="refresh" :size="13" />刷新</button>
+      <button class="btn sm" :disabled="refreshing" @click="refresh">
+        <span v-if="refreshing" class="spin"></span><Icon v-else name="refresh" :size="13" />{{ refreshing ? '刷新中…' : '刷新' }}
+      </button>
     </template>
     <div v-if="!wb.archiveList.length" class="empty">
       归档里还没有视频。先去「片场」页生成视频，完成后会自动归档到这里。
@@ -215,11 +229,11 @@ const filteredArchive = computed(() => {
         没有找到包含“{{ q.trim() }}”的视频
         <button class="btn sm" @click="q = ''">清空搜索</button>
       </div>
-      <div v-else class="archive-grid">
-        <div v-for="x in filteredArchive" :key="x.id" class="arc-item" :class="{ 'from-this-shot': x._sameShot }" @click="emit('pick', x.id)">
+      <div v-else class="archive-grid" :class="{ 'is-busy': props.busy }" :aria-busy="props.busy ? 'true' : 'false'">
+        <div v-for="x in filteredArchive" :key="x.id" class="arc-item" :class="{ 'from-this-shot': x._sameShot }" @click="pick(x.id)">
           <div class="pic" :class="{ 'no-poster': !x.poster }">
             <span class="arc-play">▶</span>
-            <img v-if="x.poster" :src="wb.archivePosterUrl(x.id) + '?t=' + (x.mtime || 0)" loading="lazy" alt=""
+            <img v-if="x.poster" :src="wb.archivePosterUrl(x.id, { w: 360, t: x.mtime || 0 })" loading="lazy" decoding="async" alt=""
                  @error="(e: any) => { e.target.style.visibility = 'hidden'; e.target.parentElement.classList.add('no-poster') }" />
           </div>
           <div class="cap">
@@ -227,6 +241,7 @@ const filteredArchive = computed(() => {
           </div>
         </div>
       </div>
+      <div v-if="props.busy" class="hint" style="margin-top:10px;display:flex;align-items:center;gap:6px"><span class="spin"></span>正在设为成片…</div>
     </template>
   </Modal>
 </template>

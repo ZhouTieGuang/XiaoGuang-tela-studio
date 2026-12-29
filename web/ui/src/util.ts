@@ -18,6 +18,32 @@ export const pad2 = (n: number) => String(n).padStart(2, '0')
 export const fmtBytes = (b: number) => (b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.round((b || 0) / 1024) + ' KB')
 export const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
 
+/**
+ * 把一段提示词压成一行中文摘要，给任务中心 / 最近任务列表展示用。
+ * Tela 的原始 prompt 常混有 subject_definitions 等英文键和标签，这里优先取 summary 行或第一条中文内容。
+ */
+export function promptBrief(raw: any, max = 90): string {
+  const text = String(raw == null ? '' : raw).replace(/\r/g, '').trim()
+  if (!text) return '—'
+  const stripTag = (s: string) => s.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim()
+  let line = ''
+  const m = text.match(/(?:^|\n)\s*summary\s*[:：]\s*\n?\s*([^\n]+)/i)
+  if (m && m[1]) line = stripTag(m[1])
+  if (!line) {
+    const lines = text.split('\n').map(s => s.trim()).filter(Boolean)
+    const hasZh = (s: string) => /[\u4e00-\u9fff]/.test(s)
+    const isAsciiKeyLine = (s: string) => /^[A-Za-z_][A-Za-z0-9_]*\s*[:：]/.test(s) && !hasZh(s)
+    line = lines.find(s => hasZh(s) && !isAsciiKeyLine(s)) || ''
+    if (!line) {
+      // 整行以英文 key 开头但也带中文：去掉 key 前缀
+      const cand = lines.map(s => s.replace(/^[A-Za-z_][A-Za-z0-9_]*\s*[:：]\s*/, '')).find(s => hasZh(s))
+      line = cand || lines[0] || text
+    }
+  }
+  line = stripTag(line)
+  return line.length > max ? line.slice(0, max).trimEnd() + '…' : line
+}
+
 export function fmtDur(s: number) {
   s = Math.max(0, Math.round(s || 0))
   return s >= 60 ? Math.floor(s / 60) + 'm' + pad2(s % 60) + 's' : s + 's'

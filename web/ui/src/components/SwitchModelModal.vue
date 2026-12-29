@@ -73,8 +73,9 @@ function switchUiOnly() {
     <template #foot>
       <button v-if="wb.switchTarget === 'image'" class="btn ghost" :disabled="wb.switching" @click="switchUiOnly">仅切界面（不卸载）</button>
       <button class="btn" :disabled="wb.switching" @click="wb.switchTarget = ''">取消</button>
-      <button class="btn primary" :disabled="wb.switching || !swCanLoad" @click="wb.confirmSwitchModel(wb.switchTarget)">
-        {{ wb.switchTarget === 'image' ? '卸载视频模型并加载图片模型' : '卸载图片模型并加载视频模型' }}
+      <button class="btn primary" :disabled="wb.switching || !swCanLoad" @click="!wb.switching && wb.confirmSwitchModel(wb.switchTarget)">
+        <span v-if="wb.switching" class="spin"></span>
+        {{ wb.switching ? '正在切换…' : (wb.switchTarget === 'image' ? '卸载视频模型并加载图片模型' : '卸载图片模型并加载视频模型') }}
       </button>
     </template>
   </Modal>

@@ -61,6 +61,22 @@ export const streamSceneScript = (pid: string, sid: string, body: any, h: SseHan
 export const streamSceneStoryboard = (pid: string, sid: string, body: any, h: SseHandlers = {}, opts: { signal?: AbortSignal } = {}) =>
   ssePost('/projects/' + encodeURIComponent(pid) + '/scenes/' + encodeURIComponent(sid) + '/storyboard:stream', body, h, opts)
 
+/* LLM 生成任务（后端托管，可重连续传）：start 启动返回 task，随后用 stream 订阅 */
+export const startOutlineTask = (pid: string, body: any) =>
+  api('/projects/' + encodeURIComponent(pid) + '/outline:start', { method: 'POST', json: body })
+export const startSceneScriptTask = (pid: string, sid: string, body: any) =>
+  api('/projects/' + encodeURIComponent(pid) + '/scenes/' + encodeURIComponent(sid) + '/script:start', { method: 'POST', json: body })
+export const startSceneStoryboardTask = (pid: string, sid: string, body: any) =>
+  api('/projects/' + encodeURIComponent(pid) + '/scenes/' + encodeURIComponent(sid) + '/storyboard:start', { method: 'POST', json: body })
+export const listLlmTasks = (pid: string, q: Record<string, any> = {}) =>
+  api('/projects/' + encodeURIComponent(pid) + '/llm-tasks', { query: q })
+export const getLlmTask = (tid: string) =>
+  api('/llm-tasks/' + encodeURIComponent(tid))
+export const cancelLlmTask = (tid: string) =>
+  api('/llm-tasks/' + encodeURIComponent(tid) + '/cancel', { method: 'POST', json: {} })
+export const llmTaskStreamUrl = (tid: string) =>
+  apiUrl('/llm-tasks/' + encodeURIComponent(tid) + '/stream')
+
 export const assetPrefill = (pid: string, code: string) =>
   api('/projects/' + encodeURIComponent(pid) + '/assets/' + encodeURIComponent(code) + '/prefill')
 export const assetBind = (pid: string, code: string, body: { iid: string; make_picked?: boolean }) =>
@@ -100,7 +116,8 @@ export const cancelBatchById = (bid: string) =>
 
 export const getDraft = () => api('/draft')
 export const saveDraft = (body: any) => api('/draft', { method: 'PUT', json: body })
-export const draftFileUrl = (fid: string) => apiUrl('/draft/files/' + encodeURIComponent(fid))
+export const draftFileUrl = (fid: string, opts: { w?: number; v?: number } = {}) =>
+  apiUrl('/draft/files/' + encodeURIComponent(fid)) + qs({ w: opts.w || undefined, v: opts.v || undefined })
 export async function uploadDraftFile(fid: string, file: Blob): Promise<boolean> {
   try {
     const r = await fetch(draftFileUrl(fid), {
@@ -119,12 +136,15 @@ export const listImages = () => api('/images')
 export const importImage = (body: { data: string; name?: string; w?: number; h?: number }) =>
   api('/images', { method: 'POST', json: body })
 export const deleteImage = (iid: string) => api('/images/' + encodeURIComponent(iid), { method: 'DELETE' })
-export const imageFileUrl = (iid: string, mtime = 0) =>
-  apiUrl('/images/' + encodeURIComponent(iid) + '/file') + '?variant=jpg' + (mtime ? '&t=' + mtime : '')
+/** 图片文件 URL。w>0 时取服务端生成的缩略图（省流量：列表/卡片/抽屉用）；w=0 为原图（下载、提交模型、看大图） */
+export const imageFileUrl = (iid: string, mtime = 0, w = 0) =>
+  apiUrl('/images/' + encodeURIComponent(iid) + '/file') + qs({ variant: 'jpg', w: w || undefined, t: mtime || undefined })
 
 export const listArchive = () => api('/archive')
 export const archiveVideoUrl = (aid: string) => apiUrl('/archive/' + encodeURIComponent(aid) + '/video')
-export const archivePosterUrl = (aid: string) => apiUrl('/archive/' + encodeURIComponent(aid) + '/poster')
+/** 成片封面 URL。opts.w 取缩略图（封面墙/胶条用），opts.t 传 mtime 以便浏览器长缓存 */
+export const archivePosterUrl = (aid: string, opts: { w?: number; t?: number } = {}) =>
+  apiUrl('/archive/' + encodeURIComponent(aid) + '/poster') + qs({ w: opts.w || undefined, t: opts.t || undefined })
 export const archiveStart = (aid: string, meta: any) =>
   api('/archive/' + encodeURIComponent(aid), { method: 'POST', json: meta })
 export const archiveDelete = (aid: string) => api('/archive/' + encodeURIComponent(aid), { method: 'DELETE' })
@@ -135,10 +155,10 @@ export const startCompose = (pid: string, scope = 'all', body: any = {}) =>
   api('/projects/' + encodeURIComponent(pid) + '/compose', { method: 'POST', query: { scope }, json: body })
 export const clearCompose = (pid: string, scope = 'all') =>
   api('/projects/' + encodeURIComponent(pid) + '/compose', { method: 'DELETE', query: { scope } })
-export const composeVideoUrl = (pid: string, scope = 'all') =>
-  apiUrl('/projects/' + encodeURIComponent(pid) + '/compose/video') + qs({ scope })
-export const composePosterUrl = (pid: string, scope = 'all', t = 0) =>
-  apiUrl('/projects/' + encodeURIComponent(pid) + '/compose/poster') + qs({ scope, t: t || undefined })
+export const composeVideoUrl = (pid: string, scope = 'all', t = 0) =>
+  apiUrl('/projects/' + encodeURIComponent(pid) + '/compose/video') + qs({ scope, t: t || undefined })
+export const composePosterUrl = (pid: string, scope = 'all', t = 0, w = 0) =>
+  apiUrl('/projects/' + encodeURIComponent(pid) + '/compose/poster') + qs({ scope, t: t || undefined, w: w || undefined })
 export const composeSrtUrl = (pid: string, scope = 'all', t = 0) =>
   apiUrl('/projects/' + encodeURIComponent(pid) + '/compose/srt') + qs({ scope, t: t || undefined })
 

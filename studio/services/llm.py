@@ -37,7 +37,7 @@ def llm_cfg(cfg: dict) -> dict:
     cfg["llm"] = out
     return out
 def llm_stream_events(llm: dict, messages, temperature=None, max_tokens=2048, effort=None, json_mode=False, timeout=300):
-    """逐段产出 {"delta": 文本} 或 {"error": 信息}，供 SSE 转发。"""
+    """逐段产出 {"delta": 文本} / {"reasoning": 思考文本} / {"note": ...} / {"error": 信息}，供 SSE 转发。"""
     temp = llm["temperature"] if temperature is None else temperature
     if llm["provider"] == "sensenova":
         temp = min(1.0, max(0.0, temp))
@@ -93,11 +93,11 @@ def llm_stream_events(llm: dict, messages, temperature=None, max_tokens=2048, ef
                     finish = fr
             except Exception:
                 delta, reasoning = "", ""
+            if reasoning:
+                # 思考阶段：模型在出正文前先推理，原文透传给前端实时展示（不再只发一条“思考中”提示）
+                yield {"reasoning": str(reasoning)}
             if delta:
                 yield {"delta": str(delta)}
-            elif reasoning:
-                # 思考阶段：模型在出正文前先推理，告知前端显示"思考中"
-                yield {"note": "reasoning"}
         if finish == "length":
             # 输出在 max_tokens 处被硬截断：告知调用方（正文可能已不完整）
             yield {"note": "truncated"}

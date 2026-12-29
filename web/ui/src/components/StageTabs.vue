@@ -7,7 +7,7 @@ const route = useRoute()
 const router = useRouter()
 const story = useStoryStore()
 
-const SHOW = ['/story', '/script', '/assets', '/shots', '/compose', '/gen']
+const SHOW = ['/story', '/script', '/shots', '/assets', '/produce', '/compose', '/gen']
 const show = computed(() => SHOW.includes(route.path))
 
 const pickedCount = computed(() => story.allShots.filter(s => !!(story.project?.shot_media || {})[s.id]?.picked).length)
@@ -16,8 +16,9 @@ const scriptDone = computed(() => (story.project?.scenes || []).filter(s => (s.s
 const tabs = computed(() => [
   { to: '/story', label: '故事', cnt: story.project?.scenes?.length || 0 },
   { to: '/script', label: '剧本', cnt: scriptDone.value },
-  { to: '/assets', label: '资产', cnt: story.assetCount || 0 },
   { to: '/shots', label: '分镜', cnt: story.allShots.length || 0 },
+  { to: '/assets', label: '资产', cnt: story.assetCount || 0 },
+  { to: '/produce', label: '出片', cnt: pickedCount.value },
   { to: '/compose', label: '合成', cnt: pickedCount.value },
   { to: '/gen', label: '片场', cnt: 0 },
 ])

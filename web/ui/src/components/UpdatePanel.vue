@@ -163,7 +163,7 @@ onUnmounted(() => {
     <!-- 版本与检查更新 -->
     <div class="card">
       <div class="card-head">
-        <span class="card-title">Tela 版本与更新</span>
+        <span class="card-title" role="heading" aria-level="2">Tela 版本与更新</span>
         <span class="grow"></span>
         <button class="btn sm" :disabled="checking || app.update.loading || active" @click="doCheck">
           <span v-if="checking || app.update.loading" class="spin"></span>
@@ -240,7 +240,7 @@ onUnmounted(() => {
     <!-- 升级/安装进度 -->
     <div v-if="progressed || active" class="card">
       <div class="card-head">
-        <span class="card-title">{{ jobIsInstall ? '安装进度' : '升级进度' }}</span>
+        <span class="card-title" role="heading" aria-level="2">{{ jobIsInstall ? '安装进度' : '升级进度' }}</span>
         <span class="grow"></span>
         <span class="tag" :class="job.phase === 'done' ? 'ok' : (job.phase === 'failed' ? 'err' : 'acc')">{{ phaseLabel }}</span>
         <span v-if="elapsedText" class="small muted">{{ elapsedText }}</span>
@@ -286,7 +286,7 @@ onUnmounted(() => {
     <!-- Release Notes -->
     <div v-if="app.update.checked && release" class="card">
       <div class="card-head">
-        <span class="card-title">Release Notes</span>
+        <span class="card-title" role="heading" aria-level="2">Release Notes</span>
         <span class="tag acc" v-if="release.tag_name">{{ release.tag_name }}</span>
         <span class="small muted" v-if="publishedText">{{ publishedText }}</span>
       </div>

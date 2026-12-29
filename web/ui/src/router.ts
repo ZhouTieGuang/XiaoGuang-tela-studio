@@ -9,6 +9,7 @@ const router = createRouter({
     { path: '/script', component: () => import('@/features/story/ScriptView.vue'), meta: { title: '剧本' } },
     { path: '/assets', component: () => import('@/features/assets/AssetsView.vue'), meta: { title: '资产' } },
     { path: '/shots', component: () => import('@/features/shots/ShotsView.vue'), meta: { title: '分镜' } },
+    { path: '/produce', component: () => import('@/features/produce/ProduceView.vue'), meta: { title: '出片' } },
     { path: '/compose', component: () => import('@/features/compose/ComposeView.vue'), meta: { title: '合成' } },
     { path: '/gen', component: () => import('@/features/gen/GenView.vue'), meta: { title: '片场' } },
     { path: '/gen/archive', component: () => import('@/features/gen/ArchiveView.vue'), meta: { title: '归档成片' } },

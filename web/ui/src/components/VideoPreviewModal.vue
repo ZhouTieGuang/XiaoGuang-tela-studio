@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useWorkbenchStore } from '@/stores/workbench'
 import Modal from './Modal.vue'
 import Icon from './Icon.vue'
@@ -7,6 +7,13 @@ import Icon from './Icon.vue'
 const wb = useWorkbenchStore()
 const job = computed(() => wb.previewJob)
 const ctx = computed(() => wb.prefillCtx)
+const binding = ref(false)
+
+async function doBind() {
+  if (!job.value || binding.value || wb.bindBusy) return
+  binding.value = true
+  try { await wb.bindVideoToShot(job.value.id) } finally { binding.value = false }
+}
 </script>
 
 <template>
@@ -25,9 +32,10 @@ const ctx = computed(() => wb.prefillCtx)
       <div class="preview-prompt-text">{{ job.prompt }}</div>
     </div>
     <template #foot>
-      <button v-if="ctx && ctx.type === 'shot'" class="btn ok" :disabled="ctx.bound.includes(job.id)"
-              @click="wb.bindVideoToShot(job.id)">
-        {{ ctx.bound.includes(job.id) ? '已设为 ' + ctx.shot + ' 成片' : '↩ 设为 ' + ctx.shot + ' 成片' }}
+      <button v-if="ctx && ctx.type === 'shot'" class="btn ok" :disabled="ctx.bound.includes(job.id) || binding || wb.bindBusy"
+              @click="doBind">
+        <span v-if="binding || wb.bindBusy" class="spin"></span>
+        {{ (binding || wb.bindBusy) ? '设为成片中…' : (ctx.bound.includes(job.id) ? '已设为 ' + ctx.shot + ' 成片' : '↩ 设为 ' + ctx.shot + ' 成片') }}
       </button>
       <button class="btn" @click="wb.downloadJob(job)"><Icon name="download" :size="14" />下载 MP4</button>
       <button class="btn primary" @click="wb.closePreview()">关闭</button>

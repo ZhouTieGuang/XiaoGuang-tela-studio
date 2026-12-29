@@ -89,6 +89,8 @@ export const useAppStore = defineStore('app', () => {
     phase: 'unknown', health: null, config: null, managed: false, error: '',
     model: null, activeMode: 'video', telaVersion: '', telaAbi: '', log: '', launcher: false,
   })
+  /** 服务启停进行中标记：'' | 'start' | 'stop' | 'restart'，所有入口共用以防重复提交 */
+  const serverAction = ref<'' | 'start' | 'stop' | 'restart'>('')
 
   const update = reactive<UpdateState>({
     checked: false, checking: false, checked_at: 0, check_error: '',
@@ -262,25 +264,35 @@ export const useAppStore = defineStore('app', () => {
   }
 
   async function startServer() {
+    if (serverAction.value) return
+    serverAction.value = 'start'
     try {
       const r: any = await startRuntime()
       await refreshServer()
       if (r && r.ok) toast('已请求启动 tela serve', 'ok')
     } catch (e: any) { toast('启动失败：' + e.message, 'err') }
+    finally { serverAction.value = '' }
   }
   async function stopServer() {
+    if (serverAction.value) return
+    serverAction.value = 'stop'
     try {
       await stopRuntime()
       await refreshServer()
       toast('已停止 tela serve', 'ok')
     } catch (e: any) { toast('停止失败：' + e.message, 'err') }
+    finally { serverAction.value = '' }
   }
   async function restartServer() {
+    if (serverAction.value) return
+    serverAction.value = 'restart'
     try {
       toast('正在重启 tela serve…')
       await restartRuntime()
       await refreshServer()
+      toast('tela serve 已重启', 'ok')
     } catch (e: any) { toast('重启失败：' + e.message, 'err') }
+    finally { serverAction.value = '' }
   }
 
   /* ---------- Tela 一键升级 ---------- */
@@ -345,11 +357,16 @@ export const useAppStore = defineStore('app', () => {
 
   async function boot() {
     initTheme()
-    try { await loadProjects() } catch (e: any) { toast('读取项目列表失败：' + e.message, 'err') }
-    await loadStyles()
-    await loadLlm()
-    await useStoryStore().load()
-    await refreshServer()
+    // 冷启动并行加载：项目列表 / 风格库 / LLM 配置互不依赖
+    await Promise.all([
+      loadProjects().catch((e: any) => toast('读取项目列表失败：' + e.message, 'err')),
+      loadStyles(),
+      loadLlm(),
+    ])
+    await Promise.all([
+      refreshServer(),
+      useStoryStore().load().catch(() => {}),
+    ])
     booted.value = true
     const kickUpdate = async () => {
       try {
@@ -362,7 +379,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   return {
-    projects, activeId, booted, theme, server, llm, update,
+    projects, activeId, booted, theme, server, serverAction, llm, update,
     activeProject, llmText,
     styles, stylesDefault, styleGroups, styleOf, loadStyles, imageProvider, comfyBaseUrl,
     toggleTheme, loadProjects, selectProject, createProject, renameProject, deleteProject, refreshProjects,

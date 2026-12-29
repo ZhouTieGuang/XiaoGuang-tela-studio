@@ -17,6 +17,10 @@ const popOpen = ref(false)
 const logOpen = ref(false)
 const logText = ref('')
 const hoverItem = ref<string>('')
+/* 防重复提交 / 请求中标记 */
+const logLoading = ref(false)
+const openingDir = ref(false)
+const switchingTo = ref('')
 
 const phaseLabel = computed(() => {
   const p = app.server.phase
@@ -71,25 +75,36 @@ function togglePop() {
 function closeAll() { menuOpen.value = false; popOpen.value = false }
 
 async function loadLog() {
+  if (logLoading.value) return
+  logLoading.value = true
   try {
     const d: any = await getRuntimeLogs(80)
     logText.value = d.text || '（日志为空）'
   } catch (e: any) { logText.value = '读取日志失败：' + e.message }
+  finally { logLoading.value = false }
 }
 function toggleLog() { logOpen.value = !logOpen.value; if (logOpen.value) loadLog() }
 
 async function openProject(id: string) {
-  menuOpen.value = false
-  if (id === app.activeId) return
+  if (switchingTo.value) return
+  if (id === app.activeId) { menuOpen.value = false; return }
+  switchingTo.value = id
   try {
     await app.selectProject(id)
+    menuOpen.value = false
     toast('已切换到项目「' + (app.activeProject?.name || '') + '」', 'ok')
     if (router.currentRoute.value.path === '/gen') { /* 留在当前页 */ } else router.push('/story')
   } catch (e: any) { toast('切换失败：' + e.message, 'err') }
+  finally { switchingTo.value = '' }
 }
-function goProjects() { menuOpen.value = false; router.push('/projects') }
-function goNew() { menuOpen.value = false; router.push({ path: '/projects', query: { new: '1' } }) }
-async function openDir() { try { await openArchiveDir() } catch {} }
+function goProjects() { if (switchingTo.value) return; menuOpen.value = false; router.push('/projects') }
+function goNew() { if (switchingTo.value) return; menuOpen.value = false; router.push({ path: '/projects', query: { new: '1' } }) }
+async function openDir() {
+  if (openingDir.value) return
+  openingDir.value = true
+  try { await openArchiveDir() } catch (e: any) { toast('打开目录失败：' + e.message, 'err') }
+  finally { openingDir.value = false }
+}
 
 function onDocClick(e: MouseEvent) {
   const t = e.target as HTMLElement
@@ -108,14 +123,15 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
         <span class="nm">{{ app.activeProject?.name || '未命名项目' }}</span>
         <Icon name="chevron-down" :size="14" />
       </button>
-      <div v-if="menuOpen" class="proj-menu">
+      <div v-if="menuOpen" class="proj-menu" :class="{ 'is-busy': !!switchingTo }">
         <div v-for="p in app.projects" :key="p.id" class="proj-item" :class="{ on: p.id === app.activeId }"
              @click="openProject(p.id)">
           <div class="t">
             <b>{{ p.name }}</b>
             <span>{{ p.scenes }} 场 · {{ p.shots }} 镜 · {{ p.assets }} 资产 · {{ p.updated_at ? new Date(p.updated_at * 1000).toLocaleString() : '—' }}</span>
           </div>
-          <Icon v-if="p.id === app.activeId" name="check" :size="15" />
+          <span v-if="switchingTo === p.id" class="spin"></span>
+          <Icon v-else-if="p.id === app.activeId" name="check" :size="15" />
         </div>
         <div class="sep"></div>
         <div class="proj-item" @click="goProjects">
@@ -147,13 +163,26 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
         <div class="pop-row"><span class="k">队列 / 进行中</span><span class="mono">{{ queueText }}</span></div>
         <div v-if="app.server.error" class="pop-row" style="color:var(--err)"><span>{{ app.server.error }}</span></div>
         <div class="row" style="margin-top:8px">
-          <button v-if="app.server.phase !== 'ready'" class="btn sm primary" @click="app.startServer()"><Icon name="power" :size="13" />启动</button>
-          <button class="btn sm" @click="app.stopServer()"><Icon name="stop" :size="13" />停止</button>
-          <button class="btn sm" @click="app.restartServer()"><Icon name="refresh" :size="13" />重启</button>
-          <button class="btn sm ghost" @click="openDir">打开归档目录</button>
-          <button class="btn sm ghost" @click="toggleLog">{{ logOpen ? '收起日志' : '服务日志' }}</button>
+          <button v-if="app.server.phase !== 'ready' && app.serverAction !== 'restart'" class="btn sm primary" :disabled="!!app.serverAction" @click="app.startServer()">
+            <template v-if="app.serverAction === 'start'"><span class="spin"></span>启动中…</template>
+            <template v-else><Icon name="power" :size="13" />启动</template>
+          </button>
+          <button class="btn sm" :disabled="!!app.serverAction" @click="app.stopServer()">
+            <template v-if="app.serverAction === 'stop'"><span class="spin"></span>停止中…</template>
+            <template v-else><Icon name="stop" :size="13" />停止</template>
+          </button>
+          <button class="btn sm" :disabled="!!app.serverAction" @click="app.restartServer()">
+            <template v-if="app.serverAction === 'restart'"><span class="spin"></span>重启中…</template>
+            <template v-else><Icon name="refresh" :size="13" />重启</template>
+          </button>
+          <button class="btn sm ghost" :disabled="openingDir" @click="openDir">
+            <span v-if="openingDir" class="spin"></span>{{ openingDir ? '打开中…' : '打开归档目录' }}
+          </button>
+          <button class="btn sm ghost" :disabled="logLoading" @click="toggleLog">
+            {{ logLoading ? '读取中…' : (logOpen ? '收起日志' : '服务日志') }}
+          </button>
         </div>
-        <pre v-if="logOpen" class="pop-log">{{ logText }}</pre>
+        <pre v-if="logOpen" class="pop-log">{{ logLoading && !logText ? '读取日志中…' : logText }}</pre>
       </div>
     </div>
 

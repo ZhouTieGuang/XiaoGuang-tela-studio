@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useStoryStore, type Scene, type Shot } from '@/stores/story'
 import { useWorkbenchStore, DUR_SECONDS, DURS, SIZES, IMG_SIZES, FPS, REF_LIMITS } from '@/stores/workbench'
-import { fmtBytes, fmtDur } from '@/util'
+import { fmtBytes, fmtDur, promptBrief } from '@/util'
 import { toast } from '@/toast'
 import Icon from '@/components/Icon.vue'
 import Modal from '@/components/Modal.vue'
@@ -17,9 +17,18 @@ const story = useStoryStore()
 const wb = useWorkbenchStore()
 const route = useRoute()
 const router = useRouter()
-const firstFrameUrl = computed(() => wb.firstFrameIid
-  ? wb.imageUrl({ id: wb.firstFrameIid, mtime: 0 })
-  : '')
+const firstFrameUrl = computed(() => {
+  if (!wb.firstFrameIid) return ''
+  const it = wb.images.find(x => x.id === wb.firstFrameIid)
+  return wb.imageThumb(it || { id: wb.firstFrameIid }, 360)
+})
+/** 参考素材缩略图：本地 blob 直接显示；草稿恢复的远端文件走服务端 w=320 缩略图（提交时仍用原图） */
+function refThumb(r: any) {
+  if (!r || r.kind !== 'image') return ''
+  const u = String(r.url || '')
+  if (u.startsWith('blob:') || u.startsWith('data:')) return u
+  return u + (u.includes('?') ? '&' : '?') + 'w=320&v=' + (r.bytes || 0)
+}
 const SAMPLER_OPTIONS = ['euler', 'lcm', 'piflow', 'res_multistep', 'res_2s', 'er_sde', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_2m_sde', 'dpmpp_3m_sde']
 
 /* ---------- 预填（从资产页 / 分镜页跳过来） ---------- */
@@ -109,6 +118,12 @@ const RECENT_IMAGE_LIMIT = 12
 const recentImages = computed(() => [...wb.images]
   .sort((a, b) => Number(b.createdAt || b.mtime || 0) - Number(a.createdAt || a.mtime || 0))
   .slice(0, RECENT_IMAGE_LIMIT))
+const imagesRefreshing = ref(false)
+async function refreshImages() {
+  if (imagesRefreshing.value) return
+  imagesRefreshing.value = true
+  try { await wb.loadImages() } finally { imagesRefreshing.value = false }
+}
 function syncPromptHeight() {
   if (!sideEl.value || !composeEl.value || !promptEl.value) return
   if (window.innerWidth <= 1024) {
@@ -621,7 +636,7 @@ function onJobCoverLoad(j: any, e: Event) {
           <div class="prompt-wrap">
             <div class="prompt-head">
               <div class="prompt-head-info">
-                <span class="card-title">{{ wb.mode === 'image' ? '图片提示词' : '视频提示词' }}</span>
+                <span class="card-title" role="heading" aria-level="2">{{ wb.mode === 'image' ? '图片提示词' : '视频提示词' }}</span>
                 <span class="small muted">{{ promptLen }} 字 · 草稿{{ wb.draftSaving ? '保存中…' : (wb.draftSavedAt ? '已保存' : '未保存') }}</span>
               </div>
               <button class="btn primary gen-btn" :disabled="!canGen" @click="onGenerate">
@@ -669,7 +684,7 @@ function onJobCoverLoad(j: any, e: Event) {
       <div class="gen-side" ref="sideEl">
         <div class="card">
           <div class="card-head">
-            <span class="card-title">参考素材</span>
+            <span class="card-title" role="heading" aria-level="2">参考素材</span>
             <span class="pill" :class="wb.refs.length >= REF_LIMITS.total ? 'warn' : ''">{{ wb.refs.length }} / {{ REF_LIMITS.total }}</span>
             <span class="grow"></span>
             <button class="btn sm icon" title="添加文件" aria-label="添加文件" @click="pickFiles"><Icon name="plus" :size="14" /></button>
@@ -691,7 +706,7 @@ function onJobCoverLoad(j: any, e: Event) {
                @dragover.prevent="dropHot = true" @dragleave="dropHot = false" @drop.prevent="onDrop">
             <div v-for="(r, i) in wb.refs" :key="r.id" class="ref-card" :class="{ missing: r.missing }">
               <div class="ref-thumb" :title="r.missing ? '文件丢失，点击重新选择' : '点击替换文件'" @click="askReplace(r.id)">
-                <img v-if="r.kind === 'image' && !r.missing" :src="r.url" alt="" />
+                <img v-if="r.kind === 'image' && !r.missing" :src="refThumb(r)" loading="lazy" decoding="async" alt="" />
                 <span v-else class="kind">{{ r.missing ? '⚠' : (r.kind === 'video' ? '🎬' : (r.kind === 'audio' ? '🎵' : '🖼')) }}</span>
                 <span class="ref-tag">{{ wb.labels[i]?.tag }}</span>
                 <div class="ref-tools">
@@ -742,7 +757,7 @@ function onJobCoverLoad(j: any, e: Event) {
         <!-- 参数：按模式分开 -->
         <div class="card">
           <div class="card-head">
-            <span class="card-title">{{ wb.mode === 'image' ? '图片生成参数' : '视频生成参数' }}</span>
+            <span class="card-title" role="heading" aria-level="2">{{ wb.mode === 'image' ? '图片生成参数' : '视频生成参数' }}</span>
             <span class="grow"></span>
             <span class="small muted">{{ wb.mode === 'image' ? '只作用于图片生成' : '只作用于视频生成' }}</span>
           </div>
@@ -900,8 +915,9 @@ function onJobCoverLoad(j: any, e: Event) {
                 <Icon name="play" :size="13" />查看成片
               </button>
               <button v-if="shotCtx && (wb.liveJob.archived || wb.archive[wb.liveJob.id])" class="btn sm ok"
-                      :disabled="shotCtx.bound.includes(wb.liveJob.id)" @click="wb.bindVideoToShot(wb.liveJob.id)">
-                {{ shotCtx.bound.includes(wb.liveJob.id) ? '已设为 ' + shotCtx.shot + ' 成片' : '↩ 设为 ' + shotCtx.shot + ' 成片' }}
+                      :disabled="shotCtx.bound.includes(wb.liveJob.id) || wb.bindBusy" @click="wb.bindVideoToShot(wb.liveJob.id)">
+                <span v-if="wb.bindBusy" class="spin"></span>
+                {{ wb.bindBusy ? '绑定中…' : (shotCtx.bound.includes(wb.liveJob.id) ? '已设为 ' + shotCtx.shot + ' 成片' : '↩ 设为 ' + shotCtx.shot + ' 成片') }}
               </button>
               <button v-if="wb.activeStatus(wb.liveJob.status)" class="btn sm ghost" @click="wb.liveId = ''">隐藏</button>
             </div>
@@ -910,7 +926,7 @@ function onJobCoverLoad(j: any, e: Event) {
           <!-- 最近任务 -->
           <div class="card">
             <div class="card-head">
-              <span class="card-title">最近任务</span>
+              <span class="card-title" role="heading" aria-level="2">最近任务</span>
               <span class="pill">{{ wb.jobs.length }}</span>
               <span class="grow"></span>
               <span class="hint" style="margin:0">完成后自动归档到本机</span>
@@ -929,12 +945,12 @@ function onJobCoverLoad(j: any, e: Event) {
                   <span v-else-if="j.missing" class="small" style="color:var(--err)">服务端已过期</span>
                   <span class="grow"></span>
                   <button v-if="shotCtx && (j.archived || wb.archive[j.id])" class="btn xs ok"
-                          :disabled="shotCtx.bound.includes(j.id)" @click.stop="wb.bindVideoToShot(j.id)">
-                    {{ shotCtx.bound.includes(j.id) ? '已绑' : '↩ 设 ' + shotCtx.shot + ' 成片' }}
+                          :disabled="shotCtx.bound.includes(j.id) || wb.bindBusy" @click.stop="wb.bindVideoToShot(j.id)">
+                    <span v-if="wb.bindBusy" class="spin"></span>{{ wb.bindBusy ? '绑定中…' : (shotCtx.bound.includes(j.id) ? '已绑' : '↩ 设 ' + shotCtx.shot + ' 成片') }}
                   </button>
                   <button class="btn xs" @click.stop="wb.openPreview(j)">预览</button>
                 </div>
-                <div class="t2 clamp2">{{ j.error || j.prompt || '—' }}</div>
+                <div class="t2 clamp2">{{ j.error || promptBrief(j.prompt) }}</div>
                 <div class="t3">
                   <span v-if="j.size">{{ j.size }}</span><span>{{ j.frames || '?' }}f</span><span>seed {{ j.seed ?? '-1' }}</span>
                   <span v-if="j.elapsed != null" :title="wb.activeStatus(j.status) ? '已用时间' : '视频生成总耗时'">{{ wb.activeStatus(j.status) ? '已用' : '耗时' }} {{ Math.round(Number(j.elapsed)) }}s</span>
@@ -964,21 +980,23 @@ function onJobCoverLoad(j: any, e: Event) {
           </div>
           <div class="card">
             <div class="card-head">
-              <span class="card-title">最近图片</span>
+              <span class="card-title" role="heading" aria-level="2">最近图片</span>
               <span class="pill">{{ wb.images.length }}</span>
               <span class="grow"></span>
-              <button class="btn sm" @click="wb.loadImages()"><Icon name="refresh" :size="13" />刷新</button>
+              <button class="btn sm" :disabled="imagesRefreshing" @click="refreshImages">
+                <span v-if="imagesRefreshing" class="spin"></span><Icon v-else name="refresh" :size="13" />{{ imagesRefreshing ? '刷新中…' : '刷新' }}
+              </button>
             </div>
             <div v-if="!wb.images.length" class="empty">还没有图片。写好提示词，点「生成图片」。生成后点图片可预览 / 加参考 / 绑资产。</div>
             <template v-else>
               <div class="small muted" style="margin-bottom:8px">最近 {{ recentImages.length }} 张 · 共 {{ wb.images.length }} 张</div>
               <div class="img-grid">
                 <div v-for="it in recentImages" :key="it.id" class="img-item" :title="(it as any).prompt_zh || it.prompt || ''" @click="wb.previewImage = it">
-                  <div class="pic"><img :src="wb.imageUrl(it)" loading="lazy" alt="" /></div>
+                  <div class="pic"><img :src="wb.imageThumb(it, 360)" loading="lazy" decoding="async" alt="" /></div>
                   <div class="cap">{{ ((it as any).prompt_zh || it.prompt || it.id || '').slice(0, 28) }}</div>
                   <div class="tools">
-                    <button v-if="assetCtx && wb.mode === 'image'" class="bind" :disabled="assetCtx.bound.includes(it.id)" @click.stop="wb.bindImageToAsset(it)">
-                      {{ assetCtx.bound.includes(it.id) ? '已绑' : '↩ 绑 ' + assetCtx.code }}
+                    <button v-if="assetCtx && wb.mode === 'image'" class="bind" :disabled="assetCtx.bound.includes(it.id) || wb.bindBusy" @click.stop="wb.bindImageToAsset(it)">
+                      {{ wb.bindBusy ? '绑定中…' : (assetCtx.bound.includes(it.id) ? '已绑' : '↩ 绑 ' + assetCtx.code) }}
                     </button>
                     <button @click.stop="wb.addImageAsRef(it)">＋参考</button>
                   </div>
@@ -1071,7 +1089,7 @@ function onJobCoverLoad(j: any, e: Event) {
   line-height: 1.6;
   padding: 12px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius, 12px);
   background: var(--bg2, rgba(127, 127, 127, 0.06));
   user-select: text;
 }

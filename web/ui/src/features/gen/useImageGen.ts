@@ -40,6 +40,8 @@ export function useImageGen(ctx: {
   }
 
   function imageUrl(it: ImageItem) { return imageFileUrl(it.id, it.mtime || 0) }
+  /** 缩略图 URL（服务端按 w 生成 JPEG 并长缓存）：网格/卡片/抽屉缩略图一律用它，原图只在看大图/下载/提交模型时请求 */
+  function imageThumb(it: { id: string; mtime?: number }, w = 360) { return imageFileUrl(it.id, it.mtime || 0, w) }
 
   async function loadImages() {
     try {
@@ -272,7 +274,7 @@ export function useImageGen(ctx: {
 
   return {
     images, imagesDir, previewImage, imageJobs,
-    imageProvider, imageUrl, loadImages, currentImageModelName,
+    imageProvider, imageUrl, imageThumb, loadImages, currentImageModelName,
     startImageJob, loadImageJobs, onImageUpdated, settleImageJobs,
     assetImageJob, generateImage, imageItemToFile, deleteImage, downloadImage,
   }

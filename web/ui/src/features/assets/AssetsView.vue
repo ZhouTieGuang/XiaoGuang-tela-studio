@@ -13,6 +13,7 @@ import Modal from '@/components/Modal.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import Drawer from '@/components/Drawer.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import ViewModeToggle from '@/components/ViewModeToggle.vue'
 
 const story = useStoryStore()
 const wb = useWorkbenchStore()
@@ -37,16 +38,23 @@ const filter = ref<'all' | 'characters' | 'props' | 'scenes'>('all')
 const search = ref('')
 const stateFilter = ref<'all' | 'bound' | 'unbound' | 'need'>('all')
 const pickFor = ref<Asset | null>(null)
-const viewImg = ref<{ url: string; title: string; sub: string } | null>(null)
+const viewImg = ref<{ url: string; origUrl: string; title: string; sub: string } | null>(null)
 const speakersDraft = ref('')
 const submitting = ref<Record<string, boolean>>({})
 const openingGen = reactive<Record<string, boolean>>({})
 const detailCode = ref('')
+/** 资产抽屉「提示词」阅读 / 编辑视图（默认阅读，和故事大纲/剧本一致） */
+const promptEditing = ref(false)
+watch(detailCode, () => { promptEditing.value = false })
+function promptParas(text?: string) {
+  return String(text || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+}
 const pickMode = ref(false)
 const selected = ref<string[]>([])
 
 const assets = computed(() => story.project?.assets || { characters: [], props: [], scenes: [] })
 const total = computed(() => (assets.value.characters?.length || 0) + (assets.value.props?.length || 0) + (assets.value.scenes?.length || 0))
+const readyAllCount = computed(() => story.allShots.filter(s => !!(story.project?.shot_media || {})[s.id]?.picked).length)
 const boundCount = computed(() => {
   let n = 0
   for (const g of GROUPS) for (const a of (assets.value as any)[g.key] || []) if (a.picked) n++
@@ -175,10 +183,15 @@ async function genAllAssets() {
   }
 }
 
+const cancelling = ref(false)
 async function cancelBatch() {
-  if (!batchRunning.value) return
-  await wb.cancelBatch()
-  toast('已请求取消：当前这张生成完后停止排队', 'ok')
+  if (!batchRunning.value || cancelling.value) return
+  cancelling.value = true
+  try {
+    await wb.cancelBatch()
+    toast('已请求取消：当前这张生成完后停止排队', 'ok')
+  } catch (e: any) { toast('取消失败：' + e.message, 'err') }
+  finally { cancelling.value = false }
 }
 
 function syncSpeakers() {
@@ -202,22 +215,33 @@ function openQueryAsset() {
   if (a) detailCode.value = a.code
   consumeAssetQuery()
 }
+const refreshing = ref(false)
 async function refreshAll() {
-  await story.flushNow()
-  await story.load()
-  syncSpeakers()
-  openQueryAsset()
-  await wb.loadImages()
-  await wb.loadImageJobs()
-  await wb.loadBatch()
-  if (batchInfo.value && batchInfo.value.status === 'running') batchWasRunning = true
+  if (refreshing.value) return
+  refreshing.value = true
+  try {
+    await story.flushNow()
+    await story.load()
+    syncSpeakers()
+    openQueryAsset()
+    await wb.loadImages()
+    await wb.loadImageJobs()
+    await wb.loadBatch()
+    if (batchInfo.value && batchInfo.value.status === 'running') batchWasRunning = true
+  } catch (e: any) {
+    toast('刷新失败：' + e.message, 'err')
+  } finally { refreshing.value = false }
 }
 onMounted(async () => {
   await refreshAll()
 })
 watch(() => route.query.asset, () => openQueryAsset())
 
-function imgUrl(iid: string) { return wb.imageUrl({ id: iid, mtime: 0 }) }
+/** 缩略图 URL（带图片 mtime 版本号便于浏览器长缓存；服务端按 w 生成 JPEG 缩略图，省流量） */
+function imgUrl(iid: string, w = 360) {
+  const it = wb.images.find(x => x.id === iid)
+  return wb.imageThumb(it || { id: iid }, w)
+}
 
 function imageMetaText(iid: string): string {
   const it = wb.images.find(x => x.id === iid)
@@ -238,8 +262,10 @@ function viewImage(a: Asset, iid?: string) {
   const id = iid || a.picked || ''
   if (!id) { openPick(a); return }
   const isMain = a.picked === id
+  const it = wb.images.find(x => x.id === id)
   viewImg.value = {
-    url: imgUrl(id),
+    url: imgUrl(id, 1280),
+    origUrl: wb.imageUrl({ id, mtime: it?.mtime || 0 }),
     title: `${a.code} ${a.name || ''} · ${isMain ? '当前主图' : '历史图'}`,
     sub: imageMetaText(id) + ' · ' + id,
   }
@@ -250,9 +276,11 @@ function setStatus(a: Asset, v: string) {
   story.saveAssets()
 }
 
+const picking = ref(false)
 async function pick(iid: string) {
   const a = pickFor.value
-  if (!a) return
+  if (!a || picking.value) return
+  picking.value = true
   try {
     const d: any = await assetBind(app.activeId, a.code, { iid, make_picked: true })
     const updated = d.asset || {}
@@ -263,6 +291,7 @@ async function pick(iid: string) {
     pickFor.value = null
     toast(`已绑为 ${a.code} 主参考图` + (d.status_changed ? '，状态改为「沿用现图」' : ''), 'ok')
   } catch (e: any) { toast('绑定失败：' + e.message, 'err') }
+  finally { picking.value = false }
 }
 
 function unbind(a: Asset, iid: string) {
@@ -361,19 +390,22 @@ function saveSpeakers() {
 </script>
 
 <template>
-  <div class="page">
-    <PageHeader title="资产" :step="3" sub="先准备资产主图与提示词，再回分镜页生成成片。点击卡片查看详情。">
+  <div class="page assets-page">
+    <PageHeader title="资产" :step="4" :total="6" sub="分镜提取资产后，在这里准备主图与提示词；完成后去「出片」页生成视频。点击卡片查看详情。">
       <template #meta>
         <span class="status-badge" :class="boundCount && boundCount === total ? 'ok' : ''">已绑主图 {{ boundCount }} / {{ total }}</span>
         <span class="save-badge" :class="{ saving: story.saving }">{{ story.saving ? '保存中…' : '已保存 ' + clock(story.savedAt) }}</span>
       </template>
       <template #actions>
         <span class="tag" title="当前生图引擎">{{ providerLabel }}</span>
-        <button class="btn icon" title="刷新资产与任务状态" @click="refreshAll"><Icon name="refresh" :size="14" /></button>
+        <button class="btn icon" title="刷新资产与任务状态" aria-label="刷新资产与任务状态" :disabled="refreshing" @click="refreshAll">
+          <span v-if="refreshing" class="spin"></span><Icon v-else name="refresh" :size="14" />
+        </button>
         <button class="btn primary" :disabled="batchRunning || batchBusy || !pendingCount" @click="genAllAssets">
           <span v-if="batchRunning || batchBusy" class="spin"></span><Icon v-else name="sparkles" :size="14" />
           {{ batchRunning ? `一键生图中 ${batchInfo!.doneCount}/${batchInfo!.total}` : (batchBusy ? '提交中…' : `一键生图（${pendingCount}）`) }}
         </button>
+        <button class="btn" @click="router.push('/produce')"><Icon name="video" :size="14" />去「出片」页</button>
       </template>
     </PageHeader>
 
@@ -414,7 +446,9 @@ function saveSpeakers() {
           <span class="faint small">{{ batchInfo.cancelRequested ? '取消中（等当前这张结束）…' : '服务端串行排队，刷新/关掉页面也会继续' }}</span>
           <span class="grow"></span>
           <span class="small muted mono">{{ batchPercent }}%</span>
-          <button class="btn xs" :disabled="!!batchInfo.cancelRequested" @click="cancelBatch">{{ batchInfo.cancelRequested ? '取消中…' : '取消' }}</button>
+          <button class="btn xs" :disabled="!!batchInfo.cancelRequested || cancelling" @click="cancelBatch">
+            <span v-if="cancelling" class="spin"></span>{{ (cancelling || batchInfo.cancelRequested) ? '取消中…' : '取消' }}
+          </button>
         </template>
         <template v-else>
           <StatusBadge :tone="batchInfo.status === 'done' ? (batchInfo.failedCount ? 'warn' : 'ok') : (batchInfo.status === 'cancelled' ? 'muted' : 'err')"
@@ -433,7 +467,7 @@ function saveSpeakers() {
 
     <details class="project-settings speakers-fold">
       <summary>
-        <span class="card-title">说话人</span>
+        <span class="card-title" role="heading" aria-level="2">说话人</span>
         <span class="muted small truncate" style="max-width:60%">{{ speakersDraft || '未设置' }}</span>
         <span class="grow"></span>
         <Icon class="chev" name="chevron-down" :size="14" />
@@ -450,7 +484,7 @@ function saveSpeakers() {
     <div v-if="!total" class="card">
       <div class="empty">
         还没有资产。先在「分镜」页生成某场分镜，系统会自动提取人物 C / 道具 P / 场景 SC 资产；<br />
-        回到这里绑定主参考图或按提示词生图，再回分镜页生成成片。
+        回到这里绑定主参考图或按提示词生图，再去「出片」页生成成片。
       </div>
     </div>
 
@@ -475,7 +509,7 @@ function saveSpeakers() {
                role="button" tabindex="0" :aria-label="`查看 ${a.code} ${a.name || ''}`"
                @click="openDetail(a)" @keydown.enter="openDetail(a)">
             <div class="asset-tile-pic">
-              <img v-if="a.picked" :src="imgUrl(a.picked)" loading="lazy" alt="" />
+              <img v-if="a.picked" :src="imgUrl(a.picked, 360)" loading="lazy" decoding="async" alt="" />
               <div v-else class="asset-tile-empty"><Icon name="image" :size="22" /><span>未绑图</span></div>
 
               <div v-if="isImgRunning(a)" class="asset-tile-progress">
@@ -502,10 +536,6 @@ function saveSpeakers() {
                 <span class="small" :class="a.picked ? 'asset-bound-txt' : 'muted'">{{ a.picked ? '已绑主图' : '未绑图' }}</span>
               </div>
               <div class="asset-tile-actions" @click.stop>
-                <button class="btn xs" @click="openDetail(a)"><Icon name="edit" :size="12" />详情</button>
-                <button class="btn xs" :disabled="openingGen[a.code]" title="去片场微调提示词 / 参数后出图" @click="openInGen(a)">
-                  <span v-if="openingGen[a.code]" class="spin"></span><Icon v-else name="palette" :size="12" />片场
-                </button>
                 <button class="btn xs" :disabled="batchRunning || isImgRunning(a) || !a.image_prompt" @click="genAsset(a)">
                   <span v-if="isImgRunning(a)" class="spin"></span><Icon v-else name="sparkles" :size="12" />生图
                 </button>
@@ -516,12 +546,19 @@ function saveSpeakers() {
       </div>
     </template>
 
+    <div v-if="total" class="outline-foot asset-next-foot">
+      <span class="hint" style="margin:0">下一步：去「出片」页按分镜和资产主图生成视频</span>
+      <span class="grow"></span>
+      <span class="small muted">已有成片 {{ readyAllCount }} / {{ story.allShots.length }}</span>
+      <button class="btn primary" @click="router.push('/produce')">去「出片」页 <Icon name="chevron-right" :size="14" /></button>
+    </div>
+
     <Drawer v-if="detailAsset" :title="`${detailAsset.code} · ${detailAsset.name || '未命名资产'}`" :width="520" @close="closeDetail">
       <div class="asset-detail">
         <div class="asset-detail-top">
           <div class="asset-detail-pic" :class="{ bound: !!detailAsset.picked }"
                @click="detailAsset.picked ? viewImage(detailAsset, detailAsset.picked) : openPick(detailAsset)">
-            <img v-if="detailAsset.picked" :src="imgUrl(detailAsset.picked)" alt="" />
+            <img v-if="detailAsset.picked" :src="imgUrl(detailAsset.picked, 720)" decoding="async" alt="" />
             <div v-else class="asset-tile-empty"><Icon name="image" :size="26" /><span>未绑主参考图<br />点击选图</span></div>
             <span v-if="detailAsset.picked" class="pic-zoom">看大图</span>
             <div v-if="isImgRunning(detailAsset)" class="asset-tile-progress">
@@ -578,27 +615,54 @@ function saveSpeakers() {
         <div class="field" style="margin-top:14px">
           <div class="row" style="justify-content:space-between">
             <label class="lbl" style="margin:0">生图提示词 image_prompt</label>
-            <button class="btn xs ghost" :disabled="!detailAsset.image_prompt" @click="cp(detailAsset.image_prompt)"><Icon name="copy" :size="12" />复制</button>
+            <div class="row" style="gap:6px">
+              <ViewModeToggle v-model:editing="promptEditing" aria-label="提示词视图" />
+              <button class="btn xs ghost" :disabled="!detailAsset.image_prompt" @click="cp(detailAsset.image_prompt)"><Icon name="copy" :size="12" />复制</button>
+            </div>
           </div>
-          <textarea class="inp" rows="6" v-model="detailAsset.image_prompt"
-                    placeholder="描述资产外观；风格锚句会自动加在最前面" @input="story.saveAssets()"></textarea>
-          <div class="hint">点「生图」直接出图，完成后自动设为主图；风格锚句由项目设置自动拼接。</div>
+          <template v-if="promptEditing">
+            <textarea class="inp" rows="6" v-model="detailAsset.image_prompt"
+                      placeholder="描述资产外观；风格锚句会自动加在最前面" @input="story.saveAssets()"></textarea>
+            <div class="hint">点「生图」直接出图，完成后自动设为主图；风格锚句由项目设置自动拼接。</div>
+          </template>
+          <template v-else>
+            <div v-if="promptParas(detailAsset.image_prompt).length" class="prompt-read">
+              <p v-for="(p, i) in promptParas(detailAsset.image_prompt)" :key="i">{{ p }}</p>
+            </div>
+            <div v-else class="prompt-empty muted">还没有提示词。切到「编辑」填写，或点「片场出图」去片场微调。</div>
+            <div class="hint">点「生图」直接出图，完成后自动设为主图；风格锚句由项目设置自动拼接。</div>
+          </template>
         </div>
-        <div class="field">
-          <label class="lbl">负面提示词 negative（可空）</label>
-          <textarea class="inp" rows="2" v-model="detailAsset.negative" @input="story.saveAssets()"></textarea>
-        </div>
-        <div class="field">
-          <label class="lbl">备注 / 锁定要点 notes</label>
-          <textarea class="inp" rows="2" v-model="detailAsset.notes" @input="story.saveAssets()"></textarea>
-        </div>
+        <template v-if="promptEditing">
+          <div class="field">
+            <label class="lbl">负面提示词 negative（可空）</label>
+            <textarea class="inp" rows="2" v-model="detailAsset.negative" @input="story.saveAssets()"></textarea>
+          </div>
+          <div class="field">
+            <label class="lbl">备注 / 锁定要点 notes</label>
+            <textarea class="inp" rows="2" v-model="detailAsset.notes" @input="story.saveAssets()"></textarea>
+          </div>
+        </template>
+        <template v-else>
+          <div v-if="(detailAsset.negative || '').trim()" class="field">
+            <label class="lbl">负面提示词 negative</label>
+            <p class="prompt-read">{{ detailAsset.negative }}</p>
+          </div>
+          <div v-if="(detailAsset.notes || '').trim()" class="field">
+            <label class="lbl">备注 / 锁定要点 notes</label>
+            <p class="prompt-read">{{ detailAsset.notes }}</p>
+          </div>
+          <div v-if="!(detailAsset.negative || '').trim() && !(detailAsset.notes || '').trim()" class="hint" style="margin-bottom:10px">
+            负面提示词 / 备注还没有填写，切到「编辑」可补充。
+          </div>
+        </template>
 
         <div class="field">
           <label class="lbl">已绑定图片（{{ (detailAsset.images || []).length }}）</label>
           <div class="thumbs hist-thumbs">
             <div v-for="iid in detailAsset.images || []" :key="iid" class="thumb-card" :class="{ on: detailAsset.picked === iid }">
               <div class="thumb-sm" :class="{ on: detailAsset.picked === iid }" title="点击查看大图" @click="viewImage(detailAsset, iid)">
-                <img :src="imgUrl(iid)" alt="" loading="lazy" />
+                <img :src="imgUrl(iid, 200)" alt="" loading="lazy" decoding="async" />
                 <button class="x" title="解绑" @click.stop="unbind(detailAsset, iid)">×</button>
               </div>
               <button class="thumb-info" :class="{ on: detailAsset.picked === iid }"
@@ -615,15 +679,15 @@ function saveSpeakers() {
       </div>
     </Drawer>
 
-    <ImagePickerModal v-if="pickFor" :code="pickFor.code" :name="pickFor.name" :picked="pickFor.picked"
+    <ImagePickerModal v-if="pickFor" :code="pickFor.code" :name="pickFor.name" :picked="pickFor.picked" :busy="picking"
                       @close="pickFor = null" @pick="pick" @generate="genAsset(pickFor!, false); pickFor = null" />
 
     <Modal v-if="viewImg" :title="viewImg.title" wide @close="viewImg = null">
       <template #head>
-        <a class="btn sm" :href="viewImg.url" target="_blank" rel="noopener">新窗口打开原图</a>
+        <a class="btn sm" :href="viewImg.origUrl" target="_blank" rel="noopener">新窗口打开原图</a>
       </template>
       <div class="asset-viewer">
-        <img :src="viewImg.url" class="preview-img" alt="" />
+        <img :src="viewImg.url" class="preview-img" decoding="async" alt="" />
         <div class="preview-meta" style="margin-top:10px;margin-bottom:0">
           <span>{{ viewImg.sub }}</span>
         </div>

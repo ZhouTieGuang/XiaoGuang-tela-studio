@@ -30,7 +30,11 @@ onMounted(async () => {
       <TopBar />
       <main class="content">
         <div v-if="bootError" class="boot-error">{{ bootError }}</div>
-        <div v-else-if="!app.booted" class="empty">正在连接 XiaoGuang…</div>
+        <div v-else-if="!app.booted" class="boot-screen" role="status" aria-live="polite">
+          <span class="boot-logo" aria-hidden="true">光</span>
+          <span class="boot-name">XiaoGuang</span>
+          <span class="boot-sub"><span class="spin" aria-hidden="true"></span>正在连接 XiaoGuang…</span>
+        </div>
         <router-view v-else />
       </main>
     </div>

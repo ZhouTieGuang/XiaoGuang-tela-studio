@@ -201,6 +201,43 @@ def is_prev_tail_ref(r) -> bool:
     return str(r.get("asset") or "").strip().upper().startswith("TAIL_")
 
 
+_PREV_TAIL_EXCLUDE = ("时间省略", "换景", "转至", "切至", "转场", "反打", "换主体", "另起", "跳切")
+
+
+def ensure_scene_prev_tails(items):
+    """给同一场内明确承接上一镜结束瞬间、但 LLM 漏写 prev_tail 的镜头自动补尾帧槽。
+
+    LLM 常把对话对象/说话人切换误当“换主体/反打”而省略 prev_tail（导致只有第一场
+    第一镜附近能看到沿用上一帧）。这里按 start_state 判断：以“承接上一镜/上镜”开头、
+    且不是换景/时间跳跃/反打时，自动在 refs 末尾补 prev_tail。已有尾帧或 refs 已满的跳过。
+    """
+    added = []
+    for i in range(1, len(items)):
+        s, prev = items[i], items[i - 1]
+        if not isinstance(s, dict) or not isinstance(prev, dict):
+            continue
+        refs = s.get("refs")
+        refs = list(refs) if isinstance(refs, list) else []
+        if any(is_prev_tail_ref(r) for r in refs):
+            s["refs"] = refs
+            continue
+        if len(refs) >= MAX_SHOT_REFS:
+            continue
+        ss = str(s.get("start_state") or "").strip()
+        if not re.match(r"^承接(?:上一镜|上镜|上一镜头)", ss):
+            continue
+        if any(k in ss for k in _PREV_TAIL_EXCLUDE):
+            continue
+        prev_id = re.sub(r"\s+", "", str(prev.get("id") or "")).upper()
+        if not prev_id:
+            continue
+        refs.append({"slot": len(refs) + 1, "type": "prev_tail", "from_shot": prev_id,
+                     "asset": "TAIL_" + prev_id, "name": "上一镜结束帧", "reuse": False})
+        s["refs"] = refs
+        added.append((s.get("id"), prev_id))
+    return added
+
+
 def renumber_scene_shots(raw_shots, start_no):
     items, mapping, n = [], {}, start_no
     for s in raw_shots:
@@ -238,6 +275,7 @@ def renumber_scene_shots(raw_shots, start_no):
             r2["name"] = "上一镜结束帧"
             new_refs.append(r2)
         s["refs"] = new_refs
+    ensure_scene_prev_tails(items)
     return items, n
 
 def _norm_status(v):

@@ -16,7 +16,7 @@ from ..adapters.repos import media_repo
 from ..core import paths as _paths
 from ..core.constants import AUDIO_SOFT_FILTER
 from ..core.runtime import RT, log, valid_job_id, write_json_atomic, upstream_headers
-from .image_store import image_paths, image_save
+from .image_store import image_paths, image_save, make_thumb, remove_thumbs, clamp_thumb_width
 from .jobs_store import jobs_load, jobs_patch_locked
 from .story import active_project_id, load_story_project, mutate_project
 from .tela_process import tela_health
@@ -110,6 +110,23 @@ def archive_poster_gen(cfg: dict, jid: str) -> bool:
     return False
 
 
+def archive_poster_thumb(cfg: dict, jid: str, w: int) -> str:
+    """成片封面缩略图：<archive_dir>/thumbs/<jid>_w<w>.jpg（封面缺失时先抽帧）。失败返回空串。"""
+    if not valid_job_id(jid):
+        return ""
+    w = clamp_thumb_width(w)
+    if w <= 0:
+        return ""
+    d = archive_dir(cfg)
+    src = archive_poster_path(d, jid)
+    if not (os.path.isfile(src) and os.path.getsize(src) > 0):
+        if not archive_poster_gen(cfg, jid):
+            return ""
+    ff = find_ffmpeg(cfg)
+    out = os.path.join(d, "thumbs", "%s_w%d.jpg" % (jid, w))
+    return make_thumb(src, out, w, ff)
+
+
 def _spawn_poster(cfg: dict, jid: str):
     threading.Thread(target=archive_poster_gen, args=(cfg, jid), daemon=True).start()
 
@@ -136,6 +153,7 @@ def archive_delete(cfg: dict, aid: str):
             os.remove(f)
         except OSError:
             pass
+    remove_thumbs(os.path.join(d, "thumbs"), aid)
     try:
         media_repo.mark_deleted(aid)
     except Exception:

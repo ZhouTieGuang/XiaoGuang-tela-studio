@@ -84,6 +84,7 @@ export async function api<T = any>(url: string, opts: ApiOpts = {}): Promise<T> 
 
 export interface SseHandlers {
   delta?: (d: string) => void
+  reasoning?: (r: string) => void
   note?: (n: string, ev: any) => void
   error?: (e: Error) => void
 }
@@ -126,6 +127,8 @@ export async function ssePost(path: string, body: any, h: SseHandlers = {}, opts
           if (o.error) {
             err = new Error(typeof o.error === 'string' ? o.error : JSON.stringify(o.error))
             h.error && h.error(err)
+          } else if (o.reasoning) {
+            h.reasoning && h.reasoning(String(o.reasoning))
           } else if (o.delta) {
             h.delta && h.delta(o.delta)
           } else if (o.note) {

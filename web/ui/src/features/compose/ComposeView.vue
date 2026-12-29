@@ -9,6 +9,7 @@ import { toast } from '@/toast'
 import Icon from '@/components/Icon.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import VideoCoverPlayer from '@/components/VideoCoverPlayer.vue'
 
 /* 合成页：按全部 / 单场把已选成片拼成成片（胶条时间线 + 成片预览 + 合成四步状态） */
 const story = useStoryStore()
@@ -197,7 +198,7 @@ function onScopeChange(e: Event) {
   selectScope(v)
 }
 function goShot(sid: string) {
-  router.push({ path: '/shots', query: { shot: sid } })
+  router.push({ path: '/produce', query: { shot: sid } })
 }
 
 watch(() => story.project?.id, () => {
@@ -226,7 +227,10 @@ async function startCompose() {
   } finally { starting.value = false }
 }
 
+const clearing = ref(false)
 async function clearCompose() {
+  if (clearing.value || running.value) return
+  clearing.value = true
   try {
     const pid = story.project?.id || ''
     if (!pid) throw new Error('还没有激活的项目')
@@ -234,6 +238,7 @@ async function clearCompose() {
     viewShot.value = ''
     toast('已清空' + (isScene.value ? ` ${scopeName.value} ` : '全部') + '合成结果', 'ok')
   } catch (e: any) { toast('清空失败：' + e.message, 'err') }
+  finally { clearing.value = false }
 }
 
 function composeDownloadBase() {
@@ -286,13 +291,15 @@ function fmtTime(ts: number) {
 
 <template>
   <div class="page">
-    <PageHeader title="合成" :step="5" sub="把已选成片拼成一条视频；可合成全部场次，也可只合成某一场。选片变化会提示重新合成。">
+    <PageHeader title="合成" :step="6" :total="6" sub="把已选成片拼成一条视频；可合成全部场次，也可只合成某一场。选片变化会提示重新合成。">
       <template #meta>
         <StatusBadge :tone="statusTone" :label="statusLabel" />
         <StatusBadge v-if="stale" tone="warn" label="选片已更换" />
       </template>
       <template #actions>
-        <button class="btn sm" @click="load()"><Icon name="refresh" :size="13" />刷新</button>
+        <button class="btn sm" :disabled="loading" @click="load()">
+          <span v-if="loading" class="spin"></span><Icon v-else name="refresh" :size="13" />{{ loading ? '刷新中…' : '刷新' }}
+        </button>
       </template>
     </PageHeader>
 
@@ -323,17 +330,17 @@ function fmtTime(ts: number) {
         <span class="grow"></span>
         <button v-if="hasVideo" class="btn sm" @click="download"><Icon name="download" :size="13" />下载 MP4</button>
         <button v-if="hasSrt" class="btn sm" @click="downloadSrt"><Icon name="download" :size="13" />下载 SRT</button>
-        <button v-if="hasVideo || state.status !== 'idle'" class="btn sm ghost" :disabled="running" @click="clearCompose">
-          <Icon name="trash" :size="13" />清空
+        <button v-if="hasVideo || state.status !== 'idle'" class="btn sm ghost" :disabled="running || clearing" @click="clearCompose">
+          <span v-if="clearing" class="spin"></span><Icon v-else name="trash" :size="13" />{{ clearing ? '清空中…' : '清空' }}
         </button>
-        <button class="btn primary" :disabled="running || starting || !readyCount" @click="startCompose">
+        <button class="btn primary" :disabled="running || starting || clearing || !readyCount" @click="startCompose">
           <span v-if="running || starting" class="spin"></span><Icon v-else name="film" :size="14" />
           {{ btnLabel }}
         </button>
       </div>
       <div v-if="missing.length" class="cmp-missing">
-        <span class="small muted">还有 {{ missing.length }} 个镜头没有选定成片，点击可去分镜页定位：</span>
-        <button v-for="sid in missing" :key="sid" class="btn xs cmp-missing-chip" :title="`去分镜页定位 ${sid}`" @click="goShot(sid)">
+        <span class="small muted">还有 {{ missing.length }} 个镜头没有选定成片，点击可去出片页定位：</span>
+        <button v-for="sid in missing" :key="sid" class="btn xs cmp-missing-chip" :title="`去出片页定位 ${sid}`" @click="goShot(sid)">
           {{ sid }}
         </button>
         <span v-if="readyCount" class="hint" style="margin:0 0 0 4px">可先合成已有的 {{ readyCount }} 镜预览，全部选好后再重新合成。</span>
@@ -356,24 +363,25 @@ function fmtTime(ts: number) {
     <div class="cmp-main">
       <div class="card cmp-preview">
         <div class="card-head">
-          <span class="card-title">{{ viewShot ? ('镜头 ' + viewShot + (previewShot?.title ? ' · ' + previewShot.title : '')) : (scopeName + ' 合成成片') }}</span>
+          <span class="card-title" role="heading" aria-level="2">{{ viewShot ? ('镜头 ' + viewShot + (previewShot?.title ? ' · ' + previewShot.title : '')) : (scopeName + ' 合成成片') }}</span>
           <span v-if="viewShot" class="pill info">正在查看单个镜头</span>
           <span class="grow"></span>
           <button v-if="viewShot" class="btn xs" @click="viewShot = ''"><Icon name="film" :size="12" />回到合成成片</button>
         </div>
 
         <template v-if="viewShot">
-          <video v-if="previewShot && previewShot.vid" :key="previewShot.vid" :src="wb.archiveVideoUrl(previewShot.vid)"
-                 :poster="wb.archivePosterUrl(previewShot.vid)" controls playsinline preload="metadata" class="preview-media"></video>
+          <VideoCoverPlayer v-if="previewShot && previewShot.vid" :key="previewShot.vid" :src="wb.archiveVideoUrl(previewShot.vid)"
+                            :poster="wb.archivePosterUrl(previewShot.vid, { w: 640, t: wb.archive[previewShot.vid]?.mtime || 0 })"
+                            player-class="preview-media" label="播放该镜头成片" />
           <div v-else class="empty">
             这个镜头还没有选定成片。<br />
-            <button class="btn sm" style="margin-top:8px" @click="goShot(viewShot)"><Icon name="clapper" :size="13" />去分镜页定位 {{ viewShot }}</button>
+            <button class="btn sm" style="margin-top:8px" @click="goShot(viewShot)"><Icon name="video" :size="13" />去出片页定位 {{ viewShot }}</button>
           </div>
         </template>
 
         <template v-else>
           <div v-if="hasVideo" class="cmp-player">
-            <video :key="videoSrc" :src="videoSrc" :poster="posterSrc" controls playsinline preload="metadata" class="preview-media"></video>
+            <VideoCoverPlayer :key="videoSrc" :src="videoSrc" :poster="posterSrc" player-class="preview-media" label="播放合成成片" />
             <div v-if="stale" class="cmp-stale">
               <Icon name="alert" :size="14" />
               选片列表在合成后发生了变化，这条成片已不对应当前镜头，请点上方「{{ btnLabel }}」重新合成。
@@ -385,7 +393,7 @@ function fmtTime(ts: number) {
           </div>
           <div v-else class="empty">
             还没有合成成片。<br />
-            {{ readyCount ? '点上方「开始合成」把已选成片拼成一条完整视频。' : '先到「分镜」页给镜头生成视频并「设为成片」，再回来合成。' }}
+            {{ readyCount ? '点上方「开始合成」把已选成片拼成一条完整视频。' : '先到「出片」页给镜头生成视频并「设为成片」，再回来合成。' }}
           </div>
           <div v-if="running" class="cmp-progress">
             <div class="bar"><i :style="{ width: (state.progress || 0) + '%' }"></i></div>
@@ -398,7 +406,7 @@ function fmtTime(ts: number) {
 
       <div class="cmp-side">
         <div class="card">
-          <div class="card-head"><span class="card-title">成片信息</span></div>
+          <div class="card-head"><span class="card-title" role="heading" aria-level="2">成片信息</span></div>
           <div class="cmp-kv"><span class="k">状态</span>
             <span class="v">
               <StatusBadge :tone="statusTone" :label="statusLabel" />
@@ -424,21 +432,21 @@ function fmtTime(ts: number) {
     <!-- 胶条 -->
     <div class="card cmp-film">
       <div class="card-head">
-        <span class="card-title">分镜胶条</span>
+        <span class="card-title" role="heading" aria-level="2">分镜胶条</span>
         <span class="pill">{{ total }} 镜</span>
         <span class="small muted">宽度按时长比例排布 · 点某一格查看该镜头成片</span>
         <span class="grow"></span>
-        <button class="btn sm" @click="router.push('/shots')"><Icon name="clapper" :size="13" />去分镜页</button>
+        <button class="btn sm" @click="router.push('/produce')"><Icon name="video" :size="13" />去出片页</button>
       </div>
       <div v-if="loading && !snap" class="empty">正在读取项目分镜…</div>
-      <div v-else-if="!clips.length" class="empty">这个范围还没有分镜。先去「故事」页写大纲 / 剧本，再到「分镜」页生成分镜。</div>
+      <div v-else-if="!clips.length" class="empty">这个范围还没有分镜。先去「故事」页写大纲 / 剧本，再到「分镜」页生成分镜、去「出片」页生成视频。</div>
       <div v-else class="cmp-strip-wrap">
         <div class="cmp-strip">
           <div v-for="c in clips" :key="c.shot" class="cmp-clip" :class="{ pending: !c.ready, on: viewShot === c.shot }"
                :style="{ width: c.width + 'px' }" :title="c.shot + ' · ' + (c.title || '') + ' · ' + c.dur.toFixed(1) + 's' + (c.ready ? '' : '（未出片）')"
                @click="viewShot = c.shot">
             <div class="cmp-clip-pic">
-              <img v-if="c.ready" :src="wb.archivePosterUrl(c.vid)" alt="" loading="lazy" @error="(e: any) => (e.target.style.display = 'none')" />
+              <img v-if="c.ready" :src="wb.archivePosterUrl(c.vid, { w: 160, t: wb.archive[c.vid]?.mtime || 0 })" alt="" loading="lazy" decoding="async" @error="(e: any) => (e.target.style.display = 'none')" />
               <span v-else class="cmp-clip-pend">待生成</span>
               <span class="cmp-clip-no">{{ c.shot }}</span>
               <span class="cmp-clip-dur">{{ c.dur.toFixed(1) }}s</span>

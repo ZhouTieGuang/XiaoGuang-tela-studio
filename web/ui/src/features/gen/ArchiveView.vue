@@ -135,7 +135,7 @@ function download(x: any) {
 function goShot(x: any) {
   const sid = ownerShot(x)
   if (!sid) return
-  router.push({ path: '/shots', query: { shot: sid } })
+  router.push({ path: '/produce', query: { shot: sid } })
 }
 </script>
 
@@ -188,7 +188,7 @@ function goShot(x: any) {
           <button type="button" class="arc-pic-btn" :aria-label="'预览归档成片：' + summaryOf(x)" @click="open(x)">
             <span class="pic">
               <span class="arc-play">▶</span>
-              <img :src="wb.archivePosterUrl(x.id) + '?t=' + (x.mtime || 0)" loading="lazy" alt=""
+              <img :src="wb.archivePosterUrl(x.id, { w: 360, t: x.mtime || 0 })" loading="lazy" decoding="async" alt=""
                    @error="(e: any) => { e.target.style.visibility = 'hidden' }" />
             </span>
             <span v-if="ownerShot(x)" class="arc-badge shot">分镜 {{ ownerShot(x) }}</span>
@@ -204,7 +204,7 @@ function goShot(x: any) {
               <span class="mono">{{ String(x.id).slice(-8) }}</span>
             </div>
             <div class="arc-foot">
-              <button v-if="canJumpShot(x)" class="btn xs ghost" @click="goShot(x)">去分镜 {{ ownerShot(x) }}</button>
+              <button v-if="canJumpShot(x)" class="btn xs ghost" @click="goShot(x)">去出片 {{ ownerShot(x) }}</button>
               <span v-else-if="ownerShot(x)" class="small muted">分镜 {{ ownerShot(x) }} · 其他项目</span>
               <span class="grow"></span>
               <button class="btn xs" @click="open(x)"><Icon name="play" :size="12" />预览</button>

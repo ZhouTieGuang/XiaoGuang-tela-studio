@@ -15,6 +15,7 @@ const q = ref('')
 const sizeFilter = ref('all')
 const sort = ref<'new' | 'old' | 'elapsed'>('new')
 const refreshing = ref(false)
+const removingId = ref('')
 const PAGE = 60
 const shown = ref(PAGE)
 
@@ -103,8 +104,11 @@ function download(x: ImageItem) {
 }
 
 async function remove(x: ImageItem) {
+  if (removingId.value) return
   if (!window.confirm(`确定删除这张图片吗？\n${x.id}\n删除后不可恢复。`)) return
-  await wb.deleteImage(x)
+  removingId.value = x.id
+  try { await wb.deleteImage(x) }
+  finally { removingId.value = '' }
 }
 </script>
 
@@ -156,7 +160,7 @@ async function remove(x: ImageItem) {
         <article v-for="x in visible" :key="x.id" class="arc-card img-arc-card">
           <button type="button" class="arc-pic-btn img-arc-pic-btn" :aria-label="'预览归档图片：' + summaryOf(x)" @click="open(x)">
             <span class="pic">
-              <img :src="wb.imageUrl(x)" loading="lazy" alt="" @error="(e: any) => { e.target.style.visibility = 'hidden' }" />
+              <img :src="wb.imageThumb(x, 360)" loading="lazy" decoding="async" alt="" @error="(e: any) => { e.target.style.visibility = 'hidden' }" />
             </span>
             <span v-if="x.w && x.h" class="arc-badge shot">{{ x.w }}×{{ x.h }}</span>
             <span v-if="imgElapsed(x) != null" class="arc-badge dur" title="图片生成耗时">{{ imgElapsed(x) }}s</span>
@@ -175,8 +179,8 @@ async function remove(x: ImageItem) {
               <button class="btn xs ghost icon" title="下载 PNG" aria-label="下载 PNG" @click="download(x)">
                 <Icon name="download" :size="13" />
               </button>
-              <button class="btn xs ghost icon danger-icon" title="删除图片" aria-label="删除图片" @click="remove(x)">
-                <Icon name="trash" :size="13" />
+              <button class="btn xs ghost icon danger-icon" title="删除图片" aria-label="删除图片" :disabled="!!removingId" @click="remove(x)">
+                <span v-if="removingId === x.id" class="spin"></span><Icon v-else name="trash" :size="13" />
               </button>
             </div>
           </div>

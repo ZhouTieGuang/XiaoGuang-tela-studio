@@ -1,20 +1,116 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useStoryStore } from '@/stores/story'
 import { useAppStore } from '@/stores/app'
-import { streamOutline } from '@/api'
+import { startOutlineTask } from '@/api'
+import { findActiveLlmTask, followLlmTask, type LlmTaskInfo } from '@/llmTask'
 import { clock } from '@/util'
 import { toast } from '@/toast'
 import Icon from '@/components/Icon.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import HelpTip from '@/components/HelpTip.vue'
+import ViewModeToggle from '@/components/ViewModeToggle.vue'
+import LlmStreamPanel from '@/components/LlmStreamPanel.vue'
 
 const story = useStoryStore()
 const app = useAppStore()
 
 const running = ref<'' | 'outline'>('')
 const raw = ref('')
+const reasoning = ref('')
+const note = ref('')
 const thinking = ref(false)
+const reconnecting = ref(false)
+let followCtl: AbortController | null = null
+let followSeq = 0
+
+function stopFollow() {
+  try { followCtl?.abort() } catch {}
+  followCtl = null
+}
+function resetStream() {
+  raw.value = ''
+  reasoning.value = ''
+  note.value = ''
+  thinking.value = true
+  reconnecting.value = false
+}
+function applySnapshot(t: LlmTaskInfo) {
+  raw.value = t.text || ''
+  reasoning.value = t.reasoning || ''
+  note.value = t.note && t.note !== 'reasoning' ? t.note : ''
+  thinking.value = t.status === 'running' && !raw.value
+}
+/** 跟随后端任务：断线自动重连，snapshot 全量对齐；完成后应用结果并清理状态 */
+async function followOutline(tid: string) {
+  stopFollow()
+  const seq = ++followSeq
+  const ctl = new AbortController()
+  followCtl = ctl
+  reconnecting.value = false
+  try {
+    const out = await followLlmTask(tid, {
+      onSnapshot: t => applySnapshot(t),
+      onReasoning: d => { reconnecting.value = false; reasoning.value += d; thinking.value = true },
+      onDelta: d => { reconnecting.value = false; thinking.value = false; note.value = ''; raw.value += d },
+      onNote: n => { note.value = n === 'reasoning' ? '' : n },
+      onReconnect: n => { reconnecting.value = n > 0 },
+    }, { signal: ctl.signal })
+    if (seq !== followSeq || out.status === 'aborted') return out
+    if (out.status === 'error') {
+      toast('大纲生成失败：' + (out.error || '生成失败'), 'err')
+      return out
+    }
+    if (out.status === 'cancelled') {
+      toast('大纲生成已取消', 'ok')
+      return out
+    }
+    const fin = out.result
+    if (!fin || fin.error) throw new Error((fin && fin.error) || '没有返回结果')
+    story.applyOutlineResult(fin)
+    app.refreshProjects()
+    toast(`大纲已生成：${(fin.scenes || []).length} 场` + (fin.mock ? '（Mock 模式）' : ''), 'ok')
+    return out
+  } catch (e: any) {
+    if (seq === followSeq) toast('大纲生成失败：' + (e?.message || e), 'err')
+    return { status: 'error', error: String(e?.message || e) } as any
+  } finally {
+    if (seq === followSeq) {
+      running.value = ''
+      thinking.value = false
+      reconnecting.value = false
+      note.value = ''
+      followCtl = null
+    }
+  }
+}
+
+async function restoreActive() {
+  const pid = app.activeId
+  if (!pid || running.value) return
+  let t: LlmTaskInfo | null = null
+  try { t = await findActiveLlmTask(pid, 'outline') } catch {}
+  if (!t || pid !== app.activeId || running.value) return
+  running.value = 'outline'
+  resetStream()
+  applySnapshot(t)
+  await followOutline(t.id)
+}
+
+onMounted(() => { restoreActive() })
+watch(() => app.activeId, (pid) => {
+  followSeq++
+  stopFollow()
+  running.value = ''
+  resetStream()
+  thinking.value = false
+  if (pid) nextTick(() => restoreActive())
+})
+onUnmounted(() => {
+  followSeq++
+  stopFollow()
+  cancelAnimationFrame(outlineRaf)
+})
 
 const scenes = computed(() => story.project?.scenes || [])
 
@@ -52,10 +148,7 @@ function scheduleOutlineArea() {
   cancelAnimationFrame(outlineRaf)
   outlineRaf = requestAnimationFrame(resizeOutlineArea)
 }
-function setOutlineEdit(v: boolean) {
-  outlineEditing.value = v
-  if (v) nextTick(() => resizeOutlineArea())
-}
+watch(outlineEditing, (v) => { if (v) nextTick(() => resizeOutlineArea()) })
 onUnmounted(() => cancelAnimationFrame(outlineRaf))
 
 const themeModel = computed({
@@ -96,23 +189,21 @@ async function genOutline() {
   const theme = (story.project?.theme || '').trim()
   if (!theme) { toast('先写主题 / 原著要求', 'err'); return }
   await story.flushNow()
+  const mySeq = followSeq
   running.value = 'outline'
-  raw.value = ''
-  thinking.value = false
+  resetStream()
   try {
-    const fin = await streamOutline(app.activeId, { theme, style: styleId.value }, {
-      delta: d => { thinking.value = false; raw.value += d },
-      note: n => { if (n === 'reasoning') thinking.value = true },
-    })
-    if (!fin || fin.error) throw new Error((fin && fin.error) || '没有返回结果')
-    story.applyOutlineResult(fin)
-    app.refreshProjects()
-    toast(`大纲已生成：${(fin.scenes || []).length} 场` + (fin.mock ? '（Mock 模式）' : ''), 'ok')
+    const r: any = await startOutlineTask(app.activeId, { theme, style: styleId.value })
+    const t: LlmTaskInfo | undefined = r?.task
+    if (!t || !t.id) throw new Error('后端没有返回任务编号')
+    applySnapshot(t)
+    await followOutline(t.id)
   } catch (e: any) {
-    toast('大纲生成失败：' + e.message, 'err')
-  } finally {
-    running.value = ''
-    thinking.value = false
+    if (followSeq === mySeq) {
+      running.value = ''
+      thinking.value = false
+      toast('大纲生成失败：' + (e?.message || e), 'err')
+    }
   }
 }
 
@@ -137,11 +228,11 @@ function applyOutline() {
 
     <details class="project-settings">
       <summary>
-        <span class="card-title"><Icon name="palette" :size="15" /> 项目设置</span>
-        <span class="tag acc">{{ curStyle?.family_label || '画面风格' }}</span>
+        <span class="card-title" role="heading" aria-level="2"><Icon name="palette" :size="15" /> 项目设置</span>
+        <span class="tag acc" :title="curStyle?.family_label ? '风格家族：' + curStyle.family_label : ''">{{ curStyle?.label || curStyle?.family_label || '画面风格' }}</span>
         <span class="tag">{{ ASPECT_OPTIONS.find(a => a.id === aspectId)?.label || aspectId }}</span>
         <span class="grow"></span>
-        <span class="muted small">画面风格与画幅</span>
+        <span class="muted small ps-hint">画面风格与画幅</span>
         <Icon class="chev" name="chevron-down" :size="14" />
       </summary>
       <div class="ps-body">
@@ -169,7 +260,7 @@ function applyOutline() {
     <div class="story-layout">
       <aside class="story-aside">
         <div class="card">
-          <div class="card-head"><span class="card-title">主题 / 原著要求</span></div>
+          <div class="card-head"><span class="card-title" role="heading" aria-level="2">主题 / 原著要求</span></div>
           <textarea class="inp story-theme" rows="5" v-model="themeModel"
                     placeholder="例如：赤壁之战，约 10 场，突出周瑜诸葛亮火攻、曹操连环船、借东风与华容道。"></textarea>
           <div class="row" style="margin-top:10px">
@@ -184,15 +275,10 @@ function applyOutline() {
 
       <section class="card outline-card story-reading">
         <div class="card-head">
-          <span class="card-title">分场大纲</span>
+          <span class="card-title" role="heading" aria-level="2">分场大纲</span>
           <span class="pill">{{ scenes.length }} 场</span>
           <span class="grow"></span>
-          <div class="story-mode" role="group" aria-label="分场大纲视图">
-            <button type="button" :class="{ on: !outlineEditing }" :aria-pressed="!outlineEditing"
-                    @click="setOutlineEdit(false)">阅读</button>
-            <button type="button" :class="{ on: outlineEditing }" :aria-pressed="outlineEditing"
-                    @click="setOutlineEdit(true)">编辑</button>
-          </div>
+          <ViewModeToggle v-model:editing="outlineEditing" aria-label="分场大纲视图" />
           <button v-if="outlineEditing" class="btn sm primary" :disabled="!!running || !outlineModel.trim()" @click="applyOutline">
             应用修改并重新解析
           </button>
@@ -224,12 +310,12 @@ function applyOutline() {
         </div>
 
         <div v-if="running === 'outline'" style="margin-top:10px">
-          <div class="lbl">{{ thinking && !raw ? 'LLM 思考中…' : 'LLM 实时输出' }}</div>
-          <pre class="rawbox">{{ raw || '…' }}</pre>
+          <LlmStreamPanel :reasoning="reasoning" :text="raw" :note="note" :thinking="thinking"
+                          :reconnecting="reconnecting" :running="true" />
         </div>
 
         <div class="outline-foot">
-          <span class="hint" style="margin:0">下一步：逐场生成剧本 → 生成分镜并提取资产 → 资产绑图 / 生图 → 回分镜出成片</span>
+          <span class="hint" style="margin:0">下一步：逐场生成剧本 → 生成分镜并提取资产 → 资产绑图 / 生图 → 出片页生成视频 → 合成</span>
           <span class="grow"></span>
           <button class="btn" :disabled="!!running || !scenes.length" @click="$router.push('/script')">
             去「剧本」页

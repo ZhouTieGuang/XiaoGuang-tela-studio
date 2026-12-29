@@ -58,6 +58,8 @@ watch(() => route.query.tab, (t) => {
 }, { immediate: true })
 
 /* ---------- LLM ---------- */
+const llmSaving = ref(false)
+const keyClearing = ref(false)
 const llmForm = reactive({
   provider: 'sensenova', base_url: '', model: '', api_key: '',
   reasoning_effort: 'low', temperature: 0.8,
@@ -76,6 +78,8 @@ function onProviderChange() {
   if (p && p.model) llmForm.model = p.model
 }
 async function saveLlm() {
+  if (llmSaving.value) return
+  llmSaving.value = true
   try {
     await app.saveLlm({
       provider: llmForm.provider,
@@ -88,16 +92,27 @@ async function saveLlm() {
     llmForm.api_key = ''
     toast('LLM 设置已保存', 'ok')
   } catch (e: any) { toast('保存失败：' + e.message, 'err') }
+  finally { llmSaving.value = false }
 }
 async function clearKey() {
+  if (keyClearing.value) return
+  keyClearing.value = true
   try { await app.saveLlm({ clear_key: true }); toast('已清除已存 Key', 'ok') }
   catch (e: any) { toast('清除失败：' + e.message, 'err') }
+  finally { keyClearing.value = false }
 }
 
 /* ---------- 服务 ---------- */
+const serverRefreshing = ref(false)
+async function refreshServerState() {
+  if (serverRefreshing.value) return
+  serverRefreshing.value = true
+  try { await app.refreshServer() } finally { serverRefreshing.value = false }
+}
 const logText = ref('')
 const logLoading = ref(false)
 async function loadLog() {
+  if (logLoading.value) return
   logLoading.value = true
   try {
     const d: any = await getRuntimeLogs(120)
@@ -375,7 +390,10 @@ async function testComfy() {
   } catch (e: any) { comfyErr.value = e.message; comfyStatus.value = null }
   finally { comfyTesting.value = false }
 }
+const engineSaving = ref(false)
 async function saveEngine() {
+  if (engineSaving.value) return
+  engineSaving.value = true
   try {
     await patchSettings({
       image_provider: imgEngine.provider,
@@ -395,6 +413,7 @@ async function saveEngine() {
     await app.refreshServer()
     toast(`生图引擎已保存：${imgEngine.provider === 'comfyui' ? 'ComfyUI · z-image' : 'Tela 本地 · Ideogram 4.6'}`, 'ok')
   } catch (e: any) { toast('保存失败：' + e.message, 'err') }
+  finally { engineSaving.value = false }
 }
 
 async function loadConfig() {
@@ -451,8 +470,23 @@ async function loadModelInfo() {
   } catch {}
   finally { modelLoading.value = false }
 }
+const refreshingModels = ref(false)
+async function refreshModelState() {
+  if (refreshingModels.value) return
+  refreshingModels.value = true
+  try { await Promise.allSettled([loadModelInfo(), loadLoras(), loadModelAssets()]) }
+  finally { refreshingModels.value = false }
+}
+const modelsSaving = ref(false)
+let autoSaveQueued = false
 async function saveModels(auto = false) {
   if (saveTimer) { window.clearTimeout(saveTimer); saveTimer = null }
+  if (modelsSaving.value) {
+    // 正在保存时又改了参数：等这次保存结束后补存一次，避免丢最后一次改动
+    if (auto) autoSaveQueued = true
+    return
+  }
+  modelsSaving.value = true
   composeVideoNow()
   composeImageNow()
   const seq = ++saveSeq
@@ -471,9 +505,15 @@ async function saveModels(auto = false) {
   } catch (e: any) {
     if (seq === saveSeq) saveState.value = 'error'
     toast('保存失败：' + e.message, 'err')
+  } finally {
+    if (seq === saveSeq) modelsSaving.value = false
+    if (autoSaveQueued) { autoSaveQueued = false; scheduleModelsSave(80) }
   }
 }
+const pathsSaving = ref(false)
 async function savePaths() {
+  if (pathsSaving.value) return
+  pathsSaving.value = true
   try {
     const body: any = {
       output_dir: cfgForm.output_dir,
@@ -494,6 +534,7 @@ async function savePaths() {
     await app.refreshServer()
     toast('设置已保存', 'ok')
   } catch (e: any) { toast('保存失败：' + e.message, 'err') }
+  finally { pathsSaving.value = false }
 }
 
 onMounted(async () => {
@@ -545,7 +586,7 @@ onBeforeUnmount(() => {
         <!-- ============ LLM ============ -->
         <div v-if="tab === 'llm'" class="card">
           <div class="card-head">
-            <span class="card-title">LLM 接入（编剧 / 分镜师的大脑）</span>
+            <span class="card-title" role="heading" aria-level="2">LLM 接入（编剧 / 分镜师的大脑）</span>
             <span class="grow"></span>
             <span class="pill" :class="app.llm.provider === 'mock' ? 'info' : (app.llm.has_key ? 'ok' : 'err')">
               {{ app.llm.provider === 'mock' ? 'Mock 测试模式' : (app.llm.has_key ? '已配置 Key · 尾号 ' + app.llm.key_tail : '未配置 Key') }}
@@ -595,8 +636,12 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="row" style="margin-top:4px">
-            <button class="btn primary" @click="saveLlm"><Icon name="check" :size="14" />保存 LLM 设置</button>
-            <button class="btn danger" @click="clearKey">清除已存 Key</button>
+            <button class="btn primary" :disabled="llmSaving || keyClearing" @click="saveLlm">
+              <span v-if="llmSaving" class="spin"></span><Icon v-else name="check" :size="14" />{{ llmSaving ? '保存中…' : '保存 LLM 设置' }}
+            </button>
+            <button class="btn danger" :disabled="llmSaving || keyClearing" @click="clearKey">
+              <span v-if="keyClearing" class="spin"></span>{{ keyClearing ? '清除中…' : '清除已存 Key' }}
+            </button>
           </div>
         </div>
 
@@ -604,9 +649,11 @@ onBeforeUnmount(() => {
         <template v-else-if="tab === 'server'">
           <div class="card">
             <div class="card-head">
-              <span class="card-title">tela serve 服务</span>
+              <span class="card-title" role="heading" aria-level="2">tela serve 服务</span>
               <span class="grow"></span>
-              <button class="btn sm" @click="app.refreshServer()"><Icon name="refresh" :size="13" />刷新状态</button>
+              <button class="btn sm" :disabled="serverRefreshing" @click="refreshServerState">
+                <span v-if="serverRefreshing" class="spin"></span><Icon v-else name="refresh" :size="13" />{{ serverRefreshing ? '刷新中…' : '刷新状态' }}
+              </button>
             </div>
             <div class="param-grid">
               <div class="field"><label class="lbl">状态</label><div><i class="dot" :class="app.server.phase === 'ready' ? 'on' : (app.server.phase === 'starting' ? 'busy' : 'off')" style="margin-right:6px"></i>{{ phaseText }}</div></div>
@@ -619,16 +666,27 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="app.server.error" class="hint" style="color:var(--err)">{{ app.server.error }}</div>
             <div class="row" style="margin-top:6px">
-              <button v-if="app.server.phase !== 'ready'" class="btn primary" @click="app.startServer()"><Icon name="power" :size="14" />启动</button>
-              <button class="btn" @click="app.stopServer()"><Icon name="stop" :size="14" />停止</button>
-              <button class="btn" @click="app.restartServer()"><Icon name="refresh" :size="14" />重启（重新读配置）</button>
+              <button v-if="app.server.phase !== 'ready' && app.serverAction !== 'restart'" class="btn primary" :disabled="!!app.serverAction" @click="app.startServer()">
+                <template v-if="app.serverAction === 'start'"><span class="spin"></span>启动中…</template>
+                <template v-else><Icon name="power" :size="14" />启动</template>
+              </button>
+              <button class="btn" :disabled="!!app.serverAction" @click="app.stopServer()">
+                <template v-if="app.serverAction === 'stop'"><span class="spin"></span>停止中…</template>
+                <template v-else><Icon name="stop" :size="14" />停止</template>
+              </button>
+              <button class="btn" :disabled="!!app.serverAction" @click="app.restartServer()">
+                <template v-if="app.serverAction === 'restart'"><span class="spin"></span>重启中…</template>
+                <template v-else><Icon name="refresh" :size="14" />重启（重新读配置）</template>
+              </button>
             </div>
           </div>
           <div class="card">
             <div class="card-head">
-              <span class="card-title">服务日志（最后 120 行）</span>
+              <span class="card-title" role="heading" aria-level="2">服务日志（最后 120 行）</span>
               <span class="grow"></span>
-              <button class="btn sm" :disabled="logLoading" @click="loadLog"><Icon name="refresh" :size="13" />刷新</button>
+              <button class="btn sm" :disabled="logLoading" @click="loadLog">
+                <span v-if="logLoading" class="spin"></span><Icon v-else name="refresh" :size="13" />{{ logLoading ? '读取中…' : '刷新' }}
+              </button>
             </div>
             <pre class="rawbox" style="max-height:340px">{{ logText || '点「刷新」读取…' }}</pre>
           </div>
@@ -638,7 +696,7 @@ onBeforeUnmount(() => {
         <template v-else-if="tab === 'engine'">
           <div class="card">
             <div class="card-head">
-              <span class="card-title">生图引擎（资产「生图」/ 工作台图片生成走哪条通道）</span>
+              <span class="card-title" role="heading" aria-level="2">生图引擎（资产「生图」/ 工作台图片生成走哪条通道）</span>
               <span class="grow"></span>
               <span class="pill" :class="imgEngine.provider === 'comfyui' ? 'ok' : 'info'">
                 当前：{{ imgEngine.provider === 'comfyui' ? 'ComfyUI · z-image' : 'Tela · Ideogram 4.6' }}
@@ -717,7 +775,9 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="row">
-              <button class="btn primary" @click="saveEngine"><Icon name="check" :size="14" />保存生图引擎</button>
+              <button class="btn primary" :disabled="engineSaving" @click="saveEngine">
+                <span v-if="engineSaving" class="spin"></span><Icon v-else name="check" :size="14" />{{ engineSaving ? '保存中…' : '保存生图引擎' }}
+              </button>
               <span class="hint" style="margin:0">保存后立即生效（生图不需要重启 tela serve；切到 Tela 通道时需 tela serve 已加载 Ideogram）</span>
             </div>
           </div>
@@ -727,9 +787,11 @@ onBeforeUnmount(() => {
         <template v-else-if="tab === 'video'">
           <div class="card">
             <div class="card-head">
-              <span class="card-title">视频模型（视频生成 · H3）</span>
+              <span class="card-title" role="heading" aria-level="2">视频模型（视频生成 · H3）</span>
               <span class="grow"></span>
-              <button class="btn sm ghost" :disabled="modelLoading" @click="loadModelInfo(); loadLoras(); loadModelAssets()"><Icon name="refresh" :size="13" />刷新组件状态</button>
+              <button class="btn sm ghost" :disabled="refreshingModels" @click="refreshModelState">
+                <span v-if="refreshingModels" class="spin"></span><Icon v-else name="refresh" :size="13" />{{ refreshingModels ? '刷新中…' : '刷新组件状态' }}
+              </button>
             </div>
             <div class="field">
               <label class="lbl param-label">checkpoint <i>主模型权重</i>
@@ -876,7 +938,9 @@ onBeforeUnmount(() => {
               </div>
             </details>
             <div class="save-bar">
-              <button class="btn primary" @click="saveModels()"><Icon name="check" :size="14" />保存模型配置</button>
+              <button class="btn primary" :disabled="modelsSaving" @click="saveModels()">
+                <span v-if="modelsSaving" class="spin"></span><Icon v-else name="check" :size="14" />{{ modelsSaving ? '保存中…' : '保存模型配置' }}
+              </button>
               <span class="hint" style="margin:0">参数改动会自动保存；点「tela serve → 重启」后生效</span>
               <span class="grow"></span>
               <span class="pill" :class="saveState === 'error' ? 'err' : (saveState === 'saved' ? 'ok' : '')">{{ saveStateText }}</span>
@@ -888,9 +952,11 @@ onBeforeUnmount(() => {
         <template v-else-if="tab === 'image'">
           <div class="card">
             <div class="card-head">
-              <span class="card-title">图片模型（图片生成 · Ideogram 4.6）</span>
+              <span class="card-title" role="heading" aria-level="2">图片模型（图片生成 · Ideogram 4.6）</span>
               <span class="grow"></span>
-              <button class="btn sm ghost" :disabled="modelLoading" @click="loadModelInfo(); loadLoras(); loadModelAssets()"><Icon name="refresh" :size="13" />刷新组件状态</button>
+              <button class="btn sm ghost" :disabled="refreshingModels" @click="refreshModelState">
+                <span v-if="refreshingModels" class="spin"></span><Icon v-else name="refresh" :size="13" />{{ refreshingModels ? '刷新中…' : '刷新组件状态' }}
+              </button>
             </div>
             <div class="field">
               <label class="lbl param-label">checkpoint <i>主模型权重</i>
@@ -1042,7 +1108,9 @@ onBeforeUnmount(() => {
               </div>
             </details>
             <div class="save-bar">
-              <button class="btn primary" @click="saveModels()"><Icon name="check" :size="14" />保存模型配置</button>
+              <button class="btn primary" :disabled="modelsSaving" @click="saveModels()">
+                <span v-if="modelsSaving" class="spin"></span><Icon v-else name="check" :size="14" />{{ modelsSaving ? '保存中…' : '保存模型配置' }}
+              </button>
               <span class="hint" style="margin:0">参数改动会自动保存；切到 Tela 图片模型需重启 tela serve 后生效</span>
               <span class="grow"></span>
               <span class="pill" :class="saveState === 'error' ? 'err' : (saveState === 'saved' ? 'ok' : '')">{{ saveStateText }}</span>
@@ -1055,7 +1123,7 @@ onBeforeUnmount(() => {
         <template v-else-if="tab === 'paths'">
           <div class="card">
             <div class="card-head">
-              <span class="card-title">路径与接口</span>
+              <span class="card-title" role="heading" aria-level="2">路径与接口</span>
               <span class="grow"></span>
               <span class="hint" style="margin:0" v-if="configPath">配置文件：{{ configPath }}</span>
             </div>
@@ -1094,12 +1162,14 @@ onBeforeUnmount(() => {
               <input type="checkbox" v-model="cfgForm.audio_soft" /> 音频软编码 audio_soft（兼容性更好）
             </label>
             <div class="row">
-              <button class="btn primary" @click="savePaths"><Icon name="check" :size="14" />保存设置</button>
+              <button class="btn primary" :disabled="pathsSaving" @click="savePaths">
+                <span v-if="pathsSaving" class="spin"></span><Icon v-else name="check" :size="14" />{{ pathsSaving ? '保存中…' : '保存设置' }}
+              </button>
               <span class="hint" style="margin:0">端口 / tela 路径等改完需要重启控制台；其余下次启动 tela serve 生效</span>
             </div>
           </div>
           <div class="card">
-            <div class="card-head"><span class="card-title">下载命名</span></div>
+            <div class="card-head"><span class="card-title" role="heading" aria-level="2">下载命名</span></div>
             <div class="field">
               <label class="lbl">文件名模板 <i>用于「下载 MP4」默认文件名</i></label>
               <input class="inp mono" v-model="wb.out.tpl" placeholder="tela_{date}_{time}_{seed}" />

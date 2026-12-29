@@ -209,7 +209,7 @@ export function useVideoJobs(ctx: {
   function jobCoverSrc(j: Job) {
     const a = archive.value[j.id]
     // 已归档：直接用服务端封面端点（缺封面时端点会现场抽帧），不依赖可能尚未刷新的 a.poster
-    if (a || j.archived) return archivePosterUrl(j.id) + '?t=' + (a?.mtime || j.createdAt || 0)
+    if (a || j.archived) return archivePosterUrl(j.id, { w: 360, t: a?.mtime || j.createdAt || 0 })
     return j.poster || ''
   }
 
@@ -255,6 +255,8 @@ export function useVideoJobs(ctx: {
 
   async function ensurePoster(job: Job) {
     if (job.poster) return
+    // 已归档：封面直接走服务端 /archive/{id}/poster（缩略图），不再整段拉视频本地抽帧，省流量
+    if (job.archived || archive.value[job.id]) return
     try {
       const blob = await fetchContent(job)
       const url = URL.createObjectURL(blob)
@@ -360,8 +362,7 @@ export function useVideoJobs(ctx: {
         if (d.status === 'completed') {
           toast('生成完成 · ' + id.slice(-8), 'ok')
           // 成片归档/自动回填已由服务端 video.generate worker 在任务结束前完成，这里只刷新归档列表与封面
-          refreshArchive().catch(() => {})
-          ensurePoster(j).catch(() => {})
+          refreshArchive().then(() => ensurePoster(j)).catch(() => {})
         } else if (d.status === 'failed') {
           if (liveId.value === id) liveId.value = ''
           toast('生成失败：' + (j.error || ''), 'err')
@@ -403,6 +404,12 @@ export function useVideoJobs(ctx: {
     previewJob.value = job
     previewError.value = ''
     previewUrl.value = ''
+    // 已归档：直接交给 <video> 流式请求归档端点（Range 按需拉取），不再整段 fetch 成 blob
+    if (job.archived || archive.value[job.id]) {
+      previewUrl.value = archiveVideoUrl(job.id)
+      previewLoading.value = false
+      return
+    }
     previewLoading.value = true
     ;(async () => {
       try {

@@ -19,9 +19,10 @@ from ...runtime.scheduler import SCHEDULER, public_job
 from ...services import batch as batch_service
 from ...services import draft as draft_service
 from ...services import image_gen as image_gen_service
+from ...services import image_store
 from ...services import jobs_store
 from ...services import video_gen as video_gen_service
-from ...services.archive import upstream_headers
+from ...services.archive import find_ffmpeg, upstream_headers
 from .. import context
 from ..deps import require_project as _require_project
 from ..errors import ApiError
@@ -478,7 +479,7 @@ async def put_draft_file(fid: str, request: Request):
 
 
 @router.get("/draft/files/{fid}")
-def get_draft_file(fid: str):
+def get_draft_file(fid: str, w: int = Query(0)):
     if not valid_job_id(fid):
         raise ApiError(400, "bad_id", "bad id")
     data_path, mime_path, _part = draft_service.draft_file_paths(fid)
@@ -491,7 +492,15 @@ def get_draft_file(fid: str):
                 ctype = fh.read().strip() or ctype
         except OSError:
             pass
-    return FileResponse(data_path, media_type=ctype, headers={"Cache-Control": "no-store"})
+    if w > 0 and ctype.lower().startswith("image/"):
+        tw = image_store.clamp_thumb_width(w)
+        out = os.path.join(RT.draft_files_dir, "thumbs", "%s_w%d.jpg" % (fid, tw))
+        thumb = image_store.make_thumb(data_path, out, tw, find_ffmpeg(context.cfg()))
+        if thumb:
+            return FileResponse(thumb, media_type="image/jpeg",
+                                headers={"Cache-Control": "private, max-age=604800"})
+    # 带 w= 的请求会落到缩略图分支；原文件仍交给浏览器校验（可能被同 id 重新上传覆盖）
+    return FileResponse(data_path, media_type=ctype, headers={"Cache-Control": "no-cache"})
 
 
 @router.delete("/draft/files/{fid}")

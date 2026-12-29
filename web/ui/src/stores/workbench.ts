@@ -954,28 +954,37 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     draft.saveDraftNow()
   }
 
+  /** 绑定主图 / 成片进行中（图片预览、视频预览、片场列表共用，防止连点重复提交） */
+  const bindBusy = ref(false)
+
   async function bindImageToAsset(it: ImageItem) {
     const ctx = prefillCtx.value
     if (!ctx || ctx.type !== 'asset') return
+    if (bindBusy.value) return
     if (ctx.bound.includes(it.id)) { toast('这张图已绑定到 ' + ctx.code, 'err'); return }
+    bindBusy.value = true
     try {
       const d: any = await assetBind(needPid(), ctx.code, { iid: it.id, make_picked: true })
       rememberAssetBound(it.id)
       toast(`已绑为 ${ctx.code} 主参考图` + (d.status_changed ? '，资产状态改为「沿用现图」' : ''), 'ok')
       story.load()
     } catch (e: any) { toast('绑定失败：' + e.message, 'err') }
+    finally { bindBusy.value = false }
   }
 
   async function bindVideoToShot(vid: string) {
     const ctx = prefillCtx.value
     if (!ctx || ctx.type !== 'shot') return
+    if (bindBusy.value) return
     if (ctx.bound.includes(vid)) { toast('这条视频已绑定到 ' + ctx.shot, 'err'); return }
+    bindBusy.value = true
     try {
       await shotBind(needPid(), ctx.shot, { vid, make_picked: true })
       ctx.bound.push(vid)
       toast('已设为 ' + ctx.shot + ' 成片', 'ok')
       story.load()
     } catch (e: any) { toast('绑定失败：' + e.message, 'err') }
+    finally { bindBusy.value = false }
   }
 
   /* ---------- 一键批量（服务端串行队列，进度由 SSE batch.updated 推送） ---------- */
@@ -1076,13 +1085,13 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     jobCoverSrc: video.jobCoverSrc, archiveJob: video.archiveJob, fetchContent: video.fetchContent, ensurePoster: video.ensurePoster,
     archiveVideoUrl: video.archiveVideoUrl, archivePosterUrl: video.archivePosterUrl,
     generateVideo, openPreview: video.openPreview, closePreview: video.closePreview, makeName: video.makeName, downloadJob: video.downloadJob,
-    loadImages: image.loadImages, imageUrl: image.imageUrl, currentImageModelName: image.currentImageModelName,
+    loadImages: image.loadImages, imageUrl: image.imageUrl, imageThumb: image.imageThumb, currentImageModelName: image.currentImageModelName,
     generateImage: image.generateImage, generateVideoFor, imageItemToFile: image.imageItemToFile,
     addImageAsRef, replaceRefWithImage,
     imageJobs: image.imageJobs, imageProvider: image.imageProvider, startImageJob: image.startImageJob, loadImageJobs: image.loadImageJobs,
     assetImageJob: image.assetImageJob, activeShotJob: video.activeShotJob, settleImageJobs: image.settleImageJobs, tryAutoBindShot: video.tryAutoBindShot,
     deleteImage: image.deleteImage, downloadImage: image.downloadImage,
-    applyPrefill, clearPrefill, clearFirstFrame, bindImageToAsset, bindVideoToShot, syncShotToStoryboard, recoverShotContext, togglePrevTail, toggleShotPrevTail,
+    applyPrefill, clearPrefill, clearFirstFrame, bindImageToAsset, bindVideoToShot, bindBusy, syncShotToStoryboard, recoverShotContext, togglePrevTail, toggleShotPrevTail,
     addCustomSize: draft.addCustomSize, removeCustomSize, setVideoSize, boot,
     batch, loadBatch, startBatch, cancelBatch,
     // helpers
