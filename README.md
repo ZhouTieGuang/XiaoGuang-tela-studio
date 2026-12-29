@@ -59,6 +59,23 @@
 
 ## 2. 界面与创作流程
 
+### 界面预览（示例项目《桃园结义》真实页面）
+
+<table>
+  <tr>
+    <td width="50%" align="center"><a href="docs/screenshots/01-story.jpg"><img src="docs/screenshots/01-story.jpg" alt="故事页：分场大纲" width="100%"></a><br><sub><b>① 故事</b>：分场大纲、阅读 / 编辑与项目设置</sub></td>
+    <td width="50%" align="center"><a href="docs/screenshots/02-script.jpg"><img src="docs/screenshots/02-script.jpg" alt="剧本页：逐场剧本" width="100%"></a><br><sub><b>② 剧本</b>：逐场生成剧本，阅读 / 编辑两种视图</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><a href="docs/screenshots/03-shots.jpg"><img src="docs/screenshots/03-shots.jpg" alt="分镜页：文字阅读与时间点换行" width="100%"></a><br><sub><b>③ 分镜</b>：文字阅读 / 编辑，时间点自动换行与结构校验</sub></td>
+    <td width="50%" align="center"><a href="docs/screenshots/04-assets.jpg"><img src="docs/screenshots/04-assets.jpg" alt="资产页：人物与道具资产卡" width="100%"></a><br><sub><b>④ 资产</b>：人物 / 道具 / 场景资产卡与主图绑定</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><a href="docs/screenshots/05-produce.jpg"><img src="docs/screenshots/05-produce.jpg" alt="出片页：视频卡片与成片候选" width="100%"></a><br><sub><b>⑤ 出片</b>：视频卡片、成片候选、沿用上一帧与去片场细调</sub></td>
+    <td width="50%" align="center"><a href="docs/screenshots/06-compose.jpg"><img src="docs/screenshots/06-compose.jpg" alt="合成页：成片预览与分镜胶条" width="100%"></a><br><sub><b>⑥ 合成</b>：按场 / 全片合成、成片预览与分镜胶条</sub></td>
+  </tr>
+</table>
+
 前端路由与页面（`web/ui/src/router.ts`）：
 
 | 页面 | 路径 | 作用 |
@@ -429,7 +446,7 @@ Tela/
 │        └─ router.ts            # 页面路由
 ├─ tests/                        # pytest：api / data / domain / runtime
 ├─ qa/                           # gate.py（单一质量门）、smoke.py（隔离冒烟）
-├─ docs/                         # 架构设计方案、OpenAPI 契约（openapi.json）、示例提示词文档
+├─ docs/                         # 架构设计方案、OpenAPI 契约（openapi.json）、示例提示词文档、README 页面截图（screenshots/）
 ├─ setup.cmd / 启动 XiaoGuang.cmd
 ├─ requirements.txt / requirements-dev.txt
 └─ pytest.ini
